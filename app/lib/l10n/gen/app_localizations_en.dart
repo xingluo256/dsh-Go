@@ -7,6 +7,20 @@ import 'app_localizations.dart';
 
 /// The translations for English (`en`).
 class L10nEn extends L10n {
+
+  @override
+  String get searchKwRootAccess => 'root,su,chroot,uid,superuser,privilege';
+
+  @override
+  String get searchKwMcpServers => 'mcp,server,ida,tools,plugin,mcp-server';
+
+
+  @override
+  String get rootAccessTitle => 'Root access';
+
+  @override
+  String get mcpServersTitle => 'MCP servers';
+
   L10nEn([String locale = 'en']) : super(locale);
 
   @override

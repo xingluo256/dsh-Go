@@ -21,6 +21,8 @@ import android.view.accessibility.AccessibilityNodeInfo
 import android.view.accessibility.AccessibilityNodeInfo.AccessibilityAction
 import io.github.ccch1mneyyy.dsh_app.phone.ActionDeadline
 import io.github.ccch1mneyyy.dsh_app.phone.PhoneAction
+import io.github.ccch1mneyyy.dsh_app.phone.RootInput
+import io.github.ccch1mneyyy.dsh_app.phone.keyCode
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 
@@ -31,9 +33,22 @@ internal class Actuator(private val service: AccessibilityService, private val o
     private val gestureHandler = Handler(gestureThread.looper)
     private val main = Handler(Looper.getMainLooper())
 
-    enum class Via { NODE, ANCESTOR, GESTURE }
+    enum class Via { NODE, ANCESTOR, GESTURE, ROOT }
 
     class Outcome(val accepted: Boolean, val via: Via?, val attempted: Boolean = false)
+
+    /** Root 注入是否可用；两秒内不重复读偏好与探测结论（识别仍走无障碍，动作不走）。 */
+    private var rootCheckedAt = 0L
+    private var rootUsable = false
+
+    private fun rootInput(): Boolean {
+        val now = SystemClock.uptimeMillis()
+        if (now - rootCheckedAt > 2_000L) {
+            rootCheckedAt = now
+            rootUsable = RootInput.usable(service)
+        }
+        return rootUsable
+    }
 
     fun close() { gestureThread.quitSafely() }
 
@@ -44,9 +59,16 @@ internal class Actuator(private val service: AccessibilityService, private val o
         fun able(n: AccessibilityNodeInfo) = n.isEnabled && if (long) n.isLongClickable else n.isClickable
         // A node click is our input too: confirm cards refuse accessibility clicks while it lasts.
         injectGuard.mark(0)
+        val root = rootInput()
         if (able(node)) {
             if (!allowed(node) || deadline?.permits() == false) return Outcome(false, null)
             injectGuard.mark(0, dispatch = true)
+            if (root) {
+                val point = visiblePoint(bounds, screen)
+                if (point != null && RootInput.tap(service, point.first, point.second, long)) {
+                    return Outcome(true, Via.ROOT, attempted = true)
+                }
+            }
             val ok = node.performAction(action)
             return Outcome(ok, if (ok) Via.NODE else null, attempted = true)
         }
@@ -61,6 +83,12 @@ internal class Actuator(private val service: AccessibilityService, private val o
             if (able(parent) && rect.contains(bounds.centerX, bounds.centerY)) {
                 if (!allowed(parent) || deadline?.permits() == false) return Outcome(false, null)
                 injectGuard.mark(0, dispatch = true)
+                if (root) {
+                    val point = visiblePoint(bounds, screen)
+                    if (point != null && RootInput.tap(service, point.first, point.second, long)) {
+                        return Outcome(true, Via.ROOT, attempted = true)
+                    }
+                }
                 val ok = parent.performAction(action)
                 return Outcome(ok, if (ok) Via.ANCESTOR else null, attempted = true)
             }
@@ -74,7 +102,7 @@ internal class Actuator(private val service: AccessibilityService, private val o
         })
         // Ordinary fallback keeps await's throw-and-clear interruption contract.
         if (Thread.interrupted()) throw InterruptedException()
-        return Outcome(ok, if (ok) Via.GESTURE else null, attempted)
+        return Outcome(ok, if (ok) (if (root) Via.ROOT else Via.GESTURE) else null, attempted)
     }
 
     /** A point of [bounds] that is on screen, preferring the centre. */
@@ -85,12 +113,26 @@ internal class Actuator(private val service: AccessibilityService, private val o
     }
 
     fun tap(x: Int, y: Int, long: Boolean = false, start: ((() -> Boolean) -> Boolean)? = null): Boolean {
+        // Root 注入：动作由 uid 0 的 `input` 发，不经过无障碍手势。
+        if (rootInput()) {
+            var sent = false
+            val go: () -> Boolean = { sent = true; RootInput.tap(service, x, y, long) }
+            val ok = if (start == null) go() else start(go)
+            // 已经发出去就不再回落，免得同一个动作打两次。
+            if (sent) return ok
+        }
         val path = Path().apply { moveTo(x.toFloat(), y.toFloat()) }
         val duration = if (long) ViewConfiguration.getLongPressTimeout().toLong() + 300 else 60L
         return gesture(GestureDescription.Builder().addStroke(GestureDescription.StrokeDescription(path, 0, duration)).build(), duration, start)
     }
 
     fun swipe(x1: Int, y1: Int, x2: Int, y2: Int, durationMs: Long = 350, start: ((() -> Boolean) -> Boolean)? = null): Boolean {
+        if (rootInput()) {
+            var sent = false
+            val go: () -> Boolean = { sent = true; RootInput.swipe(service, x1, y1, x2, y2, durationMs) }
+            val ok = if (start == null) go() else start(go)
+            if (sent) return ok
+        }
         val path = Path().apply { moveTo(x1.toFloat(), y1.toFloat()); lineTo(x2.toFloat(), y2.toFloat()) }
         return gesture(GestureDescription.Builder().addStroke(GestureDescription.StrokeDescription(path, 0, durationMs)).build(), durationMs, start)
     }
@@ -139,6 +181,12 @@ internal class Actuator(private val service: AccessibilityService, private val o
 
     fun setText(node: AccessibilityNodeInfo, text: String, deadline: ActionDeadline? = null,
                 allowed: () -> Boolean): Boolean {
+        // Root：内容由 `input text` 打进已聚焦的输入框，不再用 ACTION_SET_TEXT。
+        if (rootInput()) {
+            if (!allowed() || deadline?.permits() == false) return false
+            if (!node.isFocused) node.performAction(AccessibilityNodeInfo.ACTION_FOCUS)
+            if (RootInput.text(service, text)) return true
+        }
         val args = Bundle().apply { putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, text) }
         if (!node.isFocused) {
             if (!allowed() || deadline?.permits() == false) return false
@@ -208,6 +256,11 @@ internal class Actuator(private val service: AccessibilityService, private val o
     }
 
     fun global(key: PhoneAction.GlobalKey, deadline: ActionDeadline? = null, allowed: () -> Boolean): Boolean {
+        // Root：返回/主页/最近任务/通知栏用 `input keyevent`，不经过无障碍的全局动作。
+        if (rootInput()) {
+            if (!allowed() || deadline?.permits() == false) return false
+            if (RootInput.key(service, key.keyCode)) return true
+        }
         val action = when (key) {
             PhoneAction.GlobalKey.BACK -> AccessibilityService.GLOBAL_ACTION_BACK
             PhoneAction.GlobalKey.HOME -> AccessibilityService.GLOBAL_ACTION_HOME

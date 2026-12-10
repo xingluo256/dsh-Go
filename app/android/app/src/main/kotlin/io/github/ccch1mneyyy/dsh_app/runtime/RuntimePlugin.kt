@@ -236,6 +236,42 @@ class RuntimePlugin :
                     result.error("launch_method_unavailable", error.message, null)
                 }
             }
+            "setChrootEngine" -> {
+                try {
+                    controller.setChrootEngine(call.argument<Boolean>("enabled") == true)
+                    result.success(null)
+                } catch (error: IllegalStateException) {
+                    result.error("launch_method_unavailable", error.message, null)
+                }
+            }
+            "setRootAccess" -> {
+                val mode = RootMode.parse(call.argument<String>("mode"))
+                val template = call.argument<String>("template")?.takeIf { it.isNotBlank() }
+                try {
+                    controller.setRootAccess(mode, template)
+                    result.success(controller.rootProbeSnapshot())
+                } catch (error: Exception) {
+                    result.error("root_access_failed", error.message, null)
+                }
+            }
+            "rootProbe" -> result.success(controller.rootProbeSnapshot())
+            "setRootInput" -> {
+                controller.setRootInput(call.argument<Boolean>("enabled") == true)
+                result.success(null)
+            }
+            "reprobeRoot" -> {
+                controller.reprobeRoot()
+                result.success(controller.rootProbeSnapshot())
+            }
+            "getMcpServers" -> result.success(controller.mcpServers())
+            "setMcpServers" -> {
+                try {
+                    controller.setMcpServers(mcpRows(call.argument<Any?>("servers")))
+                    result.success(null)
+                } catch (error: Exception) {
+                    result.error("mcp_servers_save_failed", error.message, null)
+                }
+            }
             "failureLog" -> result.success(controller.failureLog())
             "batteryExempt" -> {
                 val pm = appContext.getSystemService(Context.POWER_SERVICE) as PowerManager
@@ -279,6 +315,28 @@ class RuntimePlugin :
         is RuntimeNotStoppedException -> "runtime_not_stopped"
         else -> fallback
     }
+
+    /** The Dart list as [McpGuest.Server] rows; malformed rows are dropped, not fatal. */
+    private fun mcpRows(raw: Any?): List<McpGuest.Server> =
+        (raw as? List<*>)?.mapNotNull { row ->
+            val m = row as? Map<*, *> ?: return@mapNotNull null
+            val name = (m["name"] as? String)?.trim() ?: return@mapNotNull null
+            if (name.isEmpty()) return@mapNotNull null
+            McpGuest.Server(
+                name = name,
+                transport = if (m["transport"] == "http") "http" else "stdio",
+                command = m["command"] as? String ?: "",
+                args = (m["args"] as? List<*>)?.mapNotNull { it?.toString()?.takeIf { s -> s.isNotEmpty() } } ?: emptyList(),
+                env = stringPairs(m["env"]),
+                url = m["url"] as? String ?: "",
+                headers = stringPairs(m["headers"]),
+                enabled = m["enabled"] != false,
+                timeoutMs = (m["timeoutMs"] as? Number)?.toLong() ?: 300_000L,
+            )
+        } ?: emptyList()
+
+    private fun stringPairs(value: Any?): Map<String, String> =
+        (value as? Map<*, *>)?.entries?.associate { (k, v) -> k.toString() to (v?.toString() ?: "") } ?: emptyMap()
 
     /** The system's "ignore battery optimizations" dialog, else the closest settings page that opens. */
     private fun requestBatteryExempt(): Boolean {

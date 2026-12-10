@@ -203,6 +203,15 @@ class RuntimeStatus {
     this.tawcEngineAvailable = false,
     this.tawcEngineActive = false,
     this.tawcRecoveryAvailable = false,
+    this.chrootEngineEnabled = false,
+    this.chrootEngineAvailable = false,
+    this.chrootEngineActive = false,
+    this.rootMode = 'off',
+    this.rootTemplate = '',
+    this.rootAvailable = false,
+    this.rootDetail = 'off',
+    this.rootInputEnabled = false,
+    this.rootInputAvailable = false,
     this.currentExecutionMode,
     this.launchSelectedMode,
     this.launchSpawned = false,
@@ -288,6 +297,24 @@ class RuntimeStatus {
 
   /// Android can offer the opt-in launcher for the most recent PRoot failure.
   final bool tawcRecoveryAvailable;
+
+  /// The chroot launch (root only): the same prepared command, real mounts instead of PRoot.
+  final bool chrootEngineEnabled;
+  final bool chrootEngineAvailable;
+  final bool chrootEngineActive;
+
+  /// Root access: `off`, `auto` or `custom`; [rootDetail] is the last probe
+  /// (`ok`, `notRooted`, `denied`, `timeout`, `noCommand`, `badTemplate`, `off`).
+  final String rootMode;
+  final String rootTemplate;
+  final bool rootAvailable;
+  final String rootDetail;
+
+  /// 手机操控的“动作”走 root 的 `input`，不用无障碍；识别（读屏树、截图）仍是无障碍。
+  final bool rootInputEnabled;
+
+  /// 开关开着、root 档位不是 off、并且探测真的拿到了 uid 0。
+  final bool rootInputAvailable;
 
   /// Native process observation, never inferred from the saved direct preference.
   final String? currentExecutionMode;
@@ -387,6 +414,15 @@ class RuntimeStatus {
     tawcEngineAvailable: map['tawcEngineAvailable'] == true,
     tawcEngineActive: map['tawcEngineActive'] == true,
     tawcRecoveryAvailable: map['tawcRecoveryAvailable'] == true,
+    chrootEngineEnabled: map['chrootEngineEnabled'] == true,
+    chrootEngineAvailable: map['chrootEngineAvailable'] == true,
+    chrootEngineActive: map['chrootEngineActive'] == true,
+    rootMode: map['rootMode'] as String? ?? 'off',
+    rootTemplate: map['rootTemplate'] as String? ?? '',
+    rootAvailable: map['rootAvailable'] == true,
+    rootDetail: map['rootDetail'] as String? ?? 'off',
+    rootInputEnabled: map['rootInputEnabled'] == true,
+    rootInputAvailable: map['rootInputAvailable'] == true,
     currentExecutionMode: map['currentExecutionMode'] as String?,
     launchSelectedMode: map['launchSelectedMode'] as String?,
     launchSpawned: map['launchSpawned'] == true,
@@ -600,6 +636,131 @@ class ManagedSkillInstallResponse {
   final String? reason;
 }
 
+/// Root 权限的探测结果（`dsh/runtime` 的 `setRootAccess` / `rootProbe` / `reprobeRoot`）。
+class RootProbe {
+  const RootProbe({
+    this.mode = 'off',
+    this.template = '',
+    this.available = false,
+    this.detail = 'off',
+    this.chrootAvailable = false,
+  });
+
+  factory RootProbe.fromMap(Map<Object?, Object?> map) => RootProbe(
+    mode: map['mode'] as String? ?? 'off',
+    template: map['template'] as String? ?? '',
+    available: map['available'] == true,
+    detail: map['detail'] as String? ?? 'off',
+    chrootAvailable: map['chrootAvailable'] == true,
+  );
+
+  /// `off` / `auto` / `custom`。
+  final String mode;
+
+  /// `su -c {cmd}` 这类模板；[mode] 为 `custom` 时才用。
+  final String template;
+  final bool available;
+
+  /// `ok`, `notRooted`, `denied`, `timeout`, `noCommand`, `badTemplate`, `off`。
+  final String detail;
+
+  /// 宿主有 `chroot` 或 busybox（经由当前 root 命令探到）。
+  final bool chrootAvailable;
+}
+
+/// 用户挂的一条 MCP 服务器。
+class McpServerEntry {
+  const McpServerEntry({
+    required this.name,
+    this.transport = 'stdio',
+    this.command = '',
+    this.args = const [],
+    this.env = const {},
+    this.url = '',
+    this.headers = const {},
+    this.enabled = true,
+    this.timeoutMs = 300000,
+  });
+
+  factory McpServerEntry.fromMap(Map<Object?, Object?> map) => McpServerEntry(
+    name: map['name'] as String? ?? '',
+    transport: map['transport'] as String? ?? 'stdio',
+    command: map['command'] as String? ?? '',
+    args: (map['args'] as List<Object?>? ?? const []).map((e) => e?.toString() ?? '').where((e) => e.isNotEmpty).toList(),
+    env: _stringMap(map['env']),
+    url: map['url'] as String? ?? '',
+    headers: _stringMap(map['headers']),
+    enabled: map['enabled'] != false,
+    timeoutMs: (map['timeoutMs'] as num?)?.toInt() ?? 300000,
+  );
+
+  /// DSH 的命名空间规则：模型看到的是 `mcp__<name>__tool`。
+  final String name;
+
+  /// `stdio`（command + args）或 `http`（Streamable HTTP，IDA 走这条）。
+  final String transport;
+  final String command;
+  final List<String> args;
+  final Map<String, String> env;
+  final String url;
+  final Map<String, String> headers;
+  final bool enabled;
+  final int timeoutMs;
+
+  Map<String, Object?> toMap() => {
+    'name': name,
+    'transport': transport,
+    'command': command,
+    'args': args,
+    'env': env,
+    'url': url,
+    'headers': headers,
+    'enabled': enabled,
+    'timeoutMs': timeoutMs,
+  };
+
+  McpServerEntry copyWith({
+    String? name,
+    String? transport,
+    String? command,
+    List<String>? args,
+    Map<String, String>? env,
+    String? url,
+    Map<String, String>? headers,
+    bool? enabled,
+    int? timeoutMs,
+  }) => McpServerEntry(
+    name: name ?? this.name,
+    transport: transport ?? this.transport,
+    command: command ?? this.command,
+    args: args ?? this.args,
+    env: env ?? this.env,
+    url: url ?? this.url,
+    headers: headers ?? this.headers,
+    enabled: enabled ?? this.enabled,
+    timeoutMs: timeoutMs ?? this.timeoutMs,
+  );
+
+  static Map<String, String> _stringMap(Object? value) =>
+      (value as Map<Object?, Object?>?)?.map((k, v) => MapEntry(k.toString(), v?.toString() ?? '')) ?? const {};
+}
+
+/// 服务器表 + 一条现成的 IDA 模板（同一个 guest 里的 loopback）。
+class McpServerList {
+  const McpServerList({this.servers = const [], this.ida});
+
+  factory McpServerList.fromMap(Map<Object?, Object?> map) => McpServerList(
+    servers: (map['servers'] as List<Object?>? ?? const [])
+        .whereType<Map<Object?, Object?>>()
+        .map(McpServerEntry.fromMap)
+        .toList(),
+    ida: map['ida'] is Map<Object?, Object?> ? McpServerEntry.fromMap(map['ida']! as Map<Object?, Object?>) : null,
+  );
+
+  final List<McpServerEntry> servers;
+  final McpServerEntry? ida;
+}
+
 /// Dart side of the `dsh/runtime` platform channels implemented in Kotlin.
 class RuntimeBridge {
   RuntimeBridge({MethodChannel? methods, EventChannel? events})
@@ -735,6 +896,38 @@ class RuntimeBridge {
   /// Takes effect on the next start; native code rejects changes while active.
   Future<void> setDirectEngine(bool enabled) => _methods.invokeMethod<void>('setDirectEngine', {'enabled': enabled});
   Future<void> setTawcEngine(bool enabled) => _methods.invokeMethod<void>('setTawcEngine', {'enabled': enabled});
+
+  /// 真 chroot（需要 root）。开着时 tawcroot 与 Direct 自动关：一次只用一种启动方式。
+  Future<void> setChrootEngine(bool enabled) => _methods.invokeMethod<void>('setChrootEngine', {'enabled': enabled});
+
+  /// Root 三档（`off` / `auto` / `custom`）；返回刚落盘的设置和一次真实探测结果。
+  Future<RootProbe> setRootAccess({required String mode, String? template}) async =>
+      RootProbe.fromMap(
+        await _methods.invokeMapMethod<Object?, Object?>('setRootAccess', {
+              'mode': mode,
+              if (template != null) 'template': template,
+            }) ??
+            const {},
+      );
+
+  /// 上一次探测的结论，不新起 `su`。
+  Future<RootProbe> rootProbe() async =>
+      RootProbe.fromMap(await _methods.invokeMapMethod<Object?, Object?>('rootProbe') ?? const {});
+
+  /// 重新跑一次 `su` 与 `chroot` 探测（设置页的「重新检测」）。
+  Future<RootProbe> reprobeRoot() async =>
+      RootProbe.fromMap(await _methods.invokeMapMethod<Object?, Object?>('reprobeRoot') ?? const {});
+
+  /// 手机操控的动作改走 root 的 `input`：点击、滑动、文本、按键都不经过无障碍。
+  Future<void> setRootInput(bool enabled) => _methods.invokeMethod<void>('setRootInput', {'enabled': enabled});
+
+  /// 用户挂的 MCP 服务器，附一条 IDA 模板。
+  Future<McpServerList> mcpServers() async =>
+      McpServerList.fromMap(await _methods.invokeMapMethod<Object?, Object?>('getMcpServers') ?? const {});
+
+  /// 覆盖整张表；下一次启动重新生成 `--patch` overlay。
+  Future<void> setMcpServers(List<McpServerEntry> servers) =>
+      _methods.invokeMethod<void>('setMcpServers', {'servers': servers.map((s) => s.toMap()).toList()});
 
   /// Output around the last failure, tokens masked.
   Future<List<String>> failureLog() async => (await _methods.invokeListMethod<String>('failureLog')) ?? const [];

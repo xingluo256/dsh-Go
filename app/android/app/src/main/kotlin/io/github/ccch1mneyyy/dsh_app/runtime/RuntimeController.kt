@@ -13,6 +13,7 @@ import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
 import io.github.ccch1mneyyy.dsh_app.phone.PhoneControl
+import io.github.ccch1mneyyy.dsh_app.phone.RootInput
 import io.github.ccch1mneyyy.dsh_app.phone.DiagnosticsTool
 import org.json.JSONArray
 import org.json.JSONObject
@@ -167,6 +168,9 @@ class RuntimeController private constructor(private val app: Context) : DshProce
     fun status(): Map<String, Any?> {
         val direct = directEngine()
         val tawc = tawcEngine()
+        // 只用上一次探到的 root 结论：status 被界面频繁读取，这里绝不自起 su。
+        val rootSnapshot = RootAccess.lastProbe(app)
+        val chrootAvailable = chrootEngineUnavailable() == null
         return mapOf(
             "abi" to (runCatching { manifest.abi }.getOrNull() ?: Build.SUPPORTED_ABIS.firstOrNull()),
             "bundledVersion" to runCatching { manifest.runtimeVersion }.getOrNull(),
@@ -202,6 +206,15 @@ class RuntimeController private constructor(private val app: Context) : DshProce
             "tawcEngineActive" to (process?.executionMode == "tawcroot"),
             "tawcRecoveryAvailable" to (failure?.prootCompatibilityFailure == true && !currentModeSafe() &&
                 tawc.saved != true && tawc.available),
+            "chrootEngineEnabled" to chrootEngine().enabled,
+            "chrootEngineAvailable" to chrootAvailable,
+            "chrootEngineActive" to (process?.executionMode == "chroot"),
+            "rootMode" to RootAccess.mode(app).wire,
+            "rootTemplate" to RootAccess.template(app),
+            "rootAvailable" to (rootSnapshot?.available == true),
+            "rootDetail" to (rootSnapshot?.detail ?: if (RootAccess.mode(app) == RootMode.OFF) "off" else "unknown"),
+            "rootInputEnabled" to RootInput.saved(app),
+            "rootInputAvailable" to RootInput.usable(app),
             "currentExecutionMode" to process?.executionMode,
             "launchSelectedMode" to lastLaunch?.selectedMode,
             "launchSpawned" to (lastLaunch?.spawned == true),
@@ -230,6 +243,95 @@ class RuntimeController private constructor(private val app: Context) : DshProce
     }
     private fun tawcEngineUnavailable(): String? =
         TawcrootLaunch.unavailable(app.applicationInfo.nativeLibraryDir, android.os.Build.VERSION.SDK_INT)
+
+    /**
+     * The chroot launch needs uid 0 and a host `chroot`. [probe] false only reads the last
+     * result: a status read must never spawn `su` on the UI thread.
+     */
+    private fun chrootEngineUnavailable(probe: Boolean = false): String? {
+        if (RootAccess.mode(app) == RootMode.OFF) return ChrootLaunch.UNAVAILABLE
+        val root = if (probe) RootAccess.state(app) else RootAccess.lastProbe(app) ?: return ChrootLaunch.NO_ROOT
+        return ChrootLaunch.unavailable(app, root, probe)
+    }
+
+    private fun chrootEngine(probe: Boolean = false): DirectLaunch.Preference {
+        val unavailable = chrootEngineUnavailable(probe)
+        return DirectLaunch.Preference(
+            saved = RootAccess.chrootSaved(app),
+            available = unavailable == null,
+            failedRuntime = RootAccess.chrootFailedRuntime(app),
+            runtime = runCatching { manifest.runtimeVersion }.getOrNull(),
+        )
+    }
+
+    /**
+     * Chroot on/off. Turning it on disables tawcroot and Direct (one launch method at a time) and
+     * clears an earlier failed attempt, so this is a fresh try.
+     */
+    @Synchronized fun setChrootEngine(enabled: Boolean) {
+        check(process == null && phase !in setOf(Phase.STARTING, Phase.RUNNING, Phase.STOPPING, Phase.INSTALLING) && !resetting) { "stop the engine before changing its launch method" }
+        check(!enabled || chrootEngineUnavailable(probe = true) == null) { "chroot launch needs root and a chroot binary" }
+        RootAccess.setChrootSaved(app, enabled)
+        if (enabled) {
+            RootAccess.clearChrootFailed(app)
+            prefs.edit().putBoolean(K_TAWC_ENGINE, false).putBoolean(K_DIRECT_ENGINE, false)
+                .remove(K_TAWC_FAILED).remove(K_DIRECT_FAILED).apply()
+        }
+        emitStatus()
+    }
+
+    /** Root mode/template; a change clears the probe and any recorded chroot failure. */
+    @Synchronized fun setRootAccess(mode: RootMode, template: String?) {
+        val previous = RootAccess.mode(app)
+        if (template != null) RootAccess.setTemplate(app, template)
+        RootAccess.setMode(app, mode)
+        if (mode != previous) RootAccess.clearChrootFailed(app)
+        // 选好就立刻验一次：界面上的检测行要马上给出真实结果。
+        if (mode != RootMode.OFF) reprobeRoot()
+        emitStatus()
+    }
+
+    /** Re-runs the `su` probe now (the settings page's 重新检测). */
+    fun reprobeRoot(): RootState {
+        val state = RootAccess.state(app, force = true)
+        // The chroot check needs a fresh answer too: it is a second `su` line, run once here.
+        RootAccess.hasChroot(app, probe = true)
+        emitStatus()
+        return state
+    }
+
+    /** What the settings page reads after a probe: the stored root answer plus this run's detail. */
+    fun rootProbeSnapshot(): Map<String, Any?> {
+        val state = RootAccess.lastProbe(app)
+        return mapOf(
+            "mode" to RootAccess.mode(app).wire,
+            "template" to RootAccess.template(app),
+            "available" to (state?.available == true),
+            "detail" to (state?.detail ?: "off"),
+            "chrootAvailable" to RootAccess.hasChroot(app),
+        )
+    }
+
+    /**
+     * 手机操控的 root 注入：点击/滑动/文本/按键走 `input`，不用无障碍。
+     * 识别（读屏树、截图）仍然是无障碍的活，所以这条只在「动作」这一段替换。
+     */
+    @Synchronized fun setRootInput(enabled: Boolean) {
+        RootInput.setSaved(app, enabled)
+        emitStatus()
+    }
+
+    /** 用户挂的 MCP 服务器，加一条 IDA 的模板（同一个 guest 里的 loopback）。 */
+    fun mcpServers(): Map<String, Any?> = mapOf(
+        "servers" to McpGuest.servers(app).map { it.toMap() },
+        "ida" to McpGuest.idaTemplate().toMap(),
+    )
+
+    /** 覆盖整张表；下一次 start 重新生成 overlay。名字或必填项不合 DSH 的规矩就抛异常。 */
+    @Synchronized fun setMcpServers(rows: List<McpGuest.Server>) {
+        McpGuest.save(app, rows)
+        emitStatus()
+    }
 
     private fun directEngineAvailable(): Boolean = runCatching {
         manifest.raw.optJSONObject("directEngine")?.optInt("schema") == 2
@@ -718,6 +820,8 @@ class RuntimeController private constructor(private val app: Context) : DshProce
                 if (!safe && !speechOverlay) {
                     log("[dsh-app] voice input overlay not written; the voice model keeps DSH's defaults", "system")
                 }
+                // 用户自己挂的 MCP（含 IDA）：和 App 自己的 overlay 并列，空列表就不加。
+                val mcpOverlay = !safe && McpGuest.writeFiles(app, installer.rootfs)
                 if (pendingPhoneStorage && !storage) log("[dsh-app] phone storage requested but permission not granted", "system")
                 val env = LinkedHashMap<String, String>()
                 env["TZ"] = java.util.TimeZone.getDefault().id
@@ -782,11 +886,15 @@ class RuntimeController private constructor(private val app: Context) : DshProce
                 timeline.spawned()
                 val direct = directEngine()
                 val tawc = tawcEngine()
+                val chrootPref = chrootEngine(probe = true)
                 p.start(env, if (storage) PhoneStorage.binds() else emptyList(), safe, phone, direct.requested, direct.failed, searchOverlay, authOverlay, speechOverlay,
-                    tawcEngine = tawc.saved == true, tawcFailed = tawc.failed) { actualDirect ->
+                    tawcEngine = tawc.saved == true, tawcFailed = tawc.failed,
+                    chrootEngine = chrootPref.saved == true, chrootFailed = chrootPref.failed,
+                    mcpOverlay = mcpOverlay) { actualDirect ->
                     // SafeMode.prepare writes its own briefing; leave the original home untouched.
                     if (!safe) GuestSetup.writeAgentsMd(
                         installer.rootfs, storage, phone && PhoneControl.switchedOn(app), pendingVisualReplies, actualDirect,
+                        chroot = p.chroot,
                         nativeLocale = if (AppStrings.isEnglish(app)) "en" else "zh-CN",
                     )
                 }
@@ -1295,6 +1403,17 @@ class RuntimeController private constructor(private val app: Context) : DshProce
                 prefs.edit().putString(K_TAWC_FAILED, manifest.runtimeVersion).apply()
                 log("[dsh-app] tawcroot launch failed (exit $code${source.startupError?.let { ": $it" } ?: ""}); starting again with compatible launch", "system")
                 // A startup deadline already published its card and STOPPING: this retry replaces both.
+                error = null
+                setPhase(Phase.STARTING)
+                restartNow("with compatible launch")
+                return
+            }
+            if (readyAt == null && !expected && stopGen < runGen &&
+                f.kind != FailureKind.NO_SPACE && f.kind != FailureKind.STARTUP_FAILED && source.chroot) {
+                // The chroot start never got DSH up: back to PRoot for this runtime, same rules as
+                // tawcroot above. Turning chroot on again, or a new runtime, tries it once more.
+                RootAccess.markChrootFailed(app, manifest.runtimeVersion)
+                log("[dsh-app] chroot launch failed (exit $code${source.startupError?.let { ": $it" } ?: ""}); starting again with compatible launch", "system")
                 error = null
                 setPhase(Phase.STARTING)
                 restartNow("with compatible launch")

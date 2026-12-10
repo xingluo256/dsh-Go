@@ -60,10 +60,12 @@ import 'diagnostics_page.dart';
 import 'interface_page.dart';
 import 'language_tile.dart';
 import 'linux_environment_page.dart';
+import 'mcp_servers_page.dart';
 import 'notification_settings.dart';
 import 'performance_page.dart';
 import 'personalization_page.dart';
 import 'privacy_page.dart';
+import 'root_access_page.dart';
 import 'search/settings_search_page.dart';
 import 'settings_widgets.dart';
 import 'system_access_page.dart';
@@ -207,6 +209,23 @@ class SettingsScreen extends ConsumerWidget {
               onTap: () => _push(context, const MediaSettingsPage()),
             ),
             if (ref.watch(operatingSystemProvider) == 'ohos') const LinuxEnvironmentTile(tint: SettingsHues.abilities),
+            SettingsTile(
+              icon: AppIcons.systemAccess,
+              tint: SettingsHues.abilities,
+              spot: SettingsIndex.entry(SettingsPageId.rootAccess),
+              value: Text(
+                ref.watch(localRuntimeProvider.select((s) => s.status.rootMode)) == 'off'
+                    ? l10n.hubValueOff
+                    : l10n.pluginsTurnedOn,
+              ),
+              onTap: () => _push(context, const RootAccessPage()),
+            ),
+            SettingsTile(
+              icon: AppIcons.plugin,
+              tint: SettingsHues.abilities,
+              spot: SettingsIndex.entry(SettingsPageId.mcpServers),
+              onTap: () => _push(context, const McpServersPage()),
+            ),
             SettingsTile(
               icon: AppIcons.plugin,
               tint: SettingsHues.abilities,

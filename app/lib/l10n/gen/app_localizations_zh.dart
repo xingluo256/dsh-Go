@@ -7,6 +7,20 @@ import 'app_localizations.dart';
 
 /// The translations for Chinese (`zh`).
 class L10nZh extends L10n {
+
+  @override
+  String get searchKwRootAccess => 'root,权限,su,chroot,uid,超级用户,提权';
+
+  @override
+  String get searchKwMcpServers => 'mcp,服务器,ida,工具,插件,mcp-server';
+
+
+  @override
+  String get rootAccessTitle => 'Root 权限';
+
+  @override
+  String get mcpServersTitle => 'MCP 服务器';
+
   L10nZh([String locale = 'zh']) : super(locale);
 
   @override

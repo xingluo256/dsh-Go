@@ -1,10 +1,18 @@
 # Builds the APKs a release ships: the signed arm64 package, plus the debug one
-# the beta channel hands out. Neither needs a GitHub-hosted runner, so this runs
-# on the self-hosted one and never queues behind the free tier.
+# the beta channel hands out.
 #
-# The two keystores come from repository secrets and are written under
-# RUNNER_TEMP, which the runner deletes; a job that ends early still leaves
-# nothing behind because the last step removes them first.
+# Why it never started: this job pinned `runs-on: [self-hosted, dsh-go-release]`,
+# and a job is only picked up by a runner that carries *every* requested label.
+# No runner in this repo has `dsh-go-release`, so every run sat in "Queued" and
+# no step ever executed. The default is now `ubuntu-24.04`. To move it back to a
+# machine of your own, set the repository variable RELEASE_RUNNER (Settings →
+# Variables → New repository variable) to a label that runner really has. The
+# setup steps below are skipped when it is set, so that runner needs JDK 17, the
+# Android SDK (with ANDROID_HOME exported) and Flutter 3.47.7 already on PATH.
+#
+# The keystores come from repository secrets and are written under RUNNER_TEMP,
+# which the runner deletes; a job that ends early still leaves nothing behind
+# because the last step removes them first.
 name: Release APK
 
 # Release publishing runs through `services/share-worker/scripts/publish-release.sh`
@@ -23,11 +31,6 @@ on:
         required: false
         default: false
         type: boolean
-      include_debug:
-        description: Also build the debug APK for the beta channel
-        required: false
-        default: false
-        type: boolean
 
 permissions:
   contents: write
@@ -38,18 +41,21 @@ concurrency:
 
 env:
   TZ: Asia/Shanghai
-  # Self-hosted Linux runners share one host and clean checkouts between jobs:
-  # disable Gradle VFS watching (avoids "Already watching path" daemon crashes),
-  # skip the background daemon, and bound workers so parallel CI does not OOM.
-  GRADLE_OPTS: -Xmx2560m -XX:MaxMetaspaceSize=768m -XX:ReservedCodeCacheSize=256m -Dorg.gradle.daemon=false -Dorg.gradle.vfs.watch=false -Dorg.gradle.workers.max=2
+  # The Flutter .github/workflows/ci.yml builds, so the two jobs agree on the
+  # engine and on Flutter's default compileSdk/NDK.
+  FLUTTER_VERSION: 3.47.7
 
 jobs:
   apk:
     name: Build the release and debug APKs
-    # The only runner carrying this label, so a release does not wait behind
-    # the CI queue on the other two. It still takes CI jobs when idle.
-    runs-on: [self-hosted, dsh-go-release]
-    timeout-minutes: 45
+    runs-on: ${{ vars.RELEASE_RUNNER || 'ubuntu-24.04' }}
+    # A cold run downloads the Ubuntu Base, Node, DSH and Termux sources into
+    # runtime/.cache and then builds two APKs; the cache makes later runs short.
+    timeout-minutes: 120
+    env:
+      # The Aliyun mirrors are slow from a US-hosted runner and fast from a local
+      # one, so the local runner keeps them and a hosted run turns them off.
+      DSH_MAVEN_MIRRORS: ${{ vars.RELEASE_RUNNER && '1' || '0' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -65,22 +71,131 @@ jobs:
           [ -n "$name" ] || { echo 'No version name' >&2; exit 1; }
           echo "name=$name" >> "$GITHUB_OUTPUT"
 
-      # The licensed pack is 4.5 MB, past the 48 KB secret limit, so it lives
-      # on the runner (DSH_COMPANION_PACK points elsewhere if needed). Fail here
-      # with the path rather than halfway through the build.
+      # A debug-signed APK cannot be published: it will not install over the one
+      # already out there. Say so before the long build, not after it.
+      - name: Refuse upload_release without the release key
+        env:
+          KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          STORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+          WANT_UPLOAD: ${{ inputs.upload_release }}
+        run: |
+          set -euo pipefail
+          [ "${WANT_UPLOAD:-false}" = "true" ] || exit 0
+          missing=()
+          [ -n "${KEYSTORE_BASE64:-}" ] || missing+=(ANDROID_KEYSTORE_BASE64)
+          [ -n "${STORE_PASSWORD:-}" ] || missing+=(ANDROID_KEYSTORE_PASSWORD)
+          [ -n "${KEY_ALIAS:-}" ] || missing+=(ANDROID_KEY_ALIAS)
+          [ -n "${KEY_PASSWORD:-}" ] || missing+=(ANDROID_KEY_PASSWORD)
+          if [ ${#missing[@]} -gt 0 ]; then
+            echo "::error title=upload_release without a release key::Missing ${missing[*]}. Uncheck upload_release to get a test APK, or add the secrets."
+            exit 1
+          fi
+
+      # Hosted runners start empty; a self-hosted one is expected to have these.
+      - name: Set up JDK 17
+        if: ${{ vars.RELEASE_RUNNER == '' }}
+        uses: actions/setup-java@b843ebf9b913146b38da2eaa7aeddf76074ae1ad # v6.1.0
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Set up Flutter
+        if: ${{ vars.RELEASE_RUNNER == '' }}
+        uses: subosito/flutter-action@1a449444c387b1966244ae4d4f8c696479add0b2 # v2
+        with:
+          flutter-version: ${{ env.FLUTTER_VERSION }}
+          channel: stable
+          cache: true
+
+      # runtime/build-runtime.sh refuses to start without curl, sha256sum,
+      # python3, tar, xz; resolving the Ubuntu package lock also wants gpgv, and
+      # an uncompressed .deb needs zstd when Python has no compression.zstd.
+      - name: Install runtime build tools
+        if: ${{ vars.RELEASE_RUNNER == '' }}
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q --no-install-recommends gpgv zstd file unzip
+
+      - name: Accept Android SDK licenses
+        if: ${{ vars.RELEASE_RUNNER == '' }}
+        run: yes | flutter doctor --android-licenses >/dev/null 2>&1 || true
+
+      # tooling/build-apk.sh line 220 builds libtawcroot.so before Flutter runs,
+      # and runtime/tawcroot/source.json pins NDK 28.2.13676358 (r28c). A release
+      # build dies when that fails, and the hosted image ships a different NDK,
+      # so get the pinned one here and hand it over as ANDROID_NDK_HOME — which
+      # runtime/tawcroot/build.py reads first (its default_ndk()).
+      - name: Install the NDK tawcroot pins
+        run: |
+          set -euo pipefail
+          want=$(python3 -c 'import json;print(json.load(open("runtime/tawcroot/source.json"))["ndkVersion"])')
+          sdk="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}}"
+          [ -n "$sdk" ] || { echo "::error title=No Android SDK::ANDROID_HOME is empty"; exit 1; }
+          if [ -f "$sdk/ndk/$want/source.properties" ]; then
+            echo "NDK $want already present"
+          else
+            sdkmanager="$(command -v sdkmanager || true)"
+            [ -n "$sdkmanager" ] || sdkmanager=$(ls -1 "$sdk"/cmdline-tools/*/bin/sdkmanager 2>/dev/null | tail -n 1 || true)
+            if [ -n "$sdkmanager" ] && \
+               yes | "$sdkmanager" --sdk_root="$sdk" --licenses >/dev/null 2>&1; then
+              "$sdkmanager" --sdk_root="$sdk" --install "ndk;$want" || true
+            fi
+          fi
+          # sdkmanager missing or refused: take the same build from Google directly.
+          if [ ! -f "$sdk/ndk/$want/source.properties" ]; then
+            r="r$(python3 -c "print('$want'.split('.')[0])")c"
+            echo "sdkmanager did not deliver NDK $want; downloading android-ndk-$r-linux.zip"
+            mkdir -p "$sdk/ndk"
+            tmp=$(mktemp -d)
+            curl -fsSL --retry 3 -o "$tmp/ndk.zip" "https://dl.google.com/android/repository/android-ndk-$r-linux.zip"
+            unzip -q "$tmp/ndk.zip" -d "$tmp"
+            rm -rf "$sdk/ndk/$want"
+            mv "$tmp/android-ndk-$r" "$sdk/ndk/$want"
+            rm -rf "$tmp"
+          fi
+          grep -q 'Pkg.Revision' "$sdk/ndk/$want/source.properties" || {
+            echo "::error title=NDK $want incomplete::$sdk/ndk/$want has no source.properties"; exit 1; }
+          echo "ANDROID_NDK_HOME=$sdk/ndk/$want" >> "$GITHUB_ENV"
+          echo "ANDROID_NDK_ROOT=$sdk/ndk/$want" >> "$GITHUB_ENV"
+          grep 'Pkg.Revision' "$sdk/ndk/$want/source.properties"
+
+      # The licensed pack is 4.5 MB, past the 48 KB secret limit, so it cannot ride
+      # in a secret. Two ways to get it: the runner's own copy, or a URL plus an
+      # optional token. Neither → the build drops it with --no-companion, which is
+      # a real difference in what ships, so it says so loudly instead of quietly.
       - name: Find the companion pack
+        id: companion
+        env:
+          PACK_URL: ${{ vars.DSH_COMPANION_PACK_URL }}
+          PACK_TOKEN: ${{ secrets.DSH_COMPANION_PACK_TOKEN }}
         run: |
           set -euo pipefail
           pack="${DSH_COMPANION_PACK:-$HOME/keys/dsh-go/companion-pack-whale-girl.zip}"
-          if [ ! -f "$pack" ]; then
-            echo "No companion pack at $pack on this runner." >&2
-            echo "Release builds embed it; --no-companion is not what a release ships." >&2
-            exit 1
+          if [ ! -f "$pack" ] && [ -n "${PACK_URL:-}" ]; then
+            mkdir -p "$(dirname "$pack")"
+            if [ -n "${PACK_TOKEN:-}" ]; then
+              curl -fsSL --retry 3 -H "Authorization: Bearer $PACK_TOKEN" -o "$pack" "$PACK_URL"
+            else
+              curl -fsSL --retry 3 -o "$pack" "$PACK_URL"
+            fi
           fi
-          echo "Companion pack: $pack"
+          if [ -f "$pack" ]; then
+            echo "Companion pack: $pack"
+            printf 'flag=\n' >> "$GITHUB_OUTPUT"
+          else
+            echo "::warning title=Companion pack missing::No pack at $pack and no DSH_COMPANION_PACK_URL; building with --no-companion. This APK is not what a public release ships."
+            printf 'flag=--no-companion\n' >> "$GITHUB_OUTPUT"
+          fi
 
       # The keystore lives only for this job. RUNNER_TEMP is per-job and the
       # runner wipes it; the cleanup step removes the file earlier anyway.
+      #
+      # Without the secrets (a fork, or a repository that has not added them) the
+      # build still runs and gradle falls back to the debug key — that APK is for
+      # testing only and cannot be installed over the released one. It is called
+      # out here and in the job summary, so nothing pretends to be a release.
       - name: Materialize the signing key
         env:
           KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
@@ -89,10 +204,12 @@ jobs:
           KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: |
           set -euo pipefail
-          : "${KEYSTORE_BASE64:?missing ANDROID_KEYSTORE_BASE64}"
-          : "${STORE_PASSWORD:?missing ANDROID_KEYSTORE_PASSWORD}"
-          : "${KEY_ALIAS:?missing ANDROID_KEY_ALIAS}"
-          : "${KEY_PASSWORD:?missing ANDROID_KEY_PASSWORD}"
+          if [ -z "${KEYSTORE_BASE64:-}" ] || [ -z "${STORE_PASSWORD:-}" ] || \
+             [ -z "${KEY_ALIAS:-}" ] || [ -z "${KEY_PASSWORD:-}" ]; then
+            echo "::warning title=No release signing key::ANDROID_KEYSTORE_BASE64 / _PASSWORD / _ALIAS / KEY_PASSWORD are not all set. This build is signed with the debug key: it installs as a separate identity and cannot update a released DSH Go."
+            printf 'signed=false\n' >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
           store="$RUNNER_TEMP/release.jks"
           umask 077
           printf '%s' "$KEYSTORE_BASE64" | base64 -d > "$store"
@@ -103,22 +220,31 @@ jobs:
           keyPassword=$KEY_PASSWORD
           EOF
           umask 022
+          printf 'signed=true\n' >> "$GITHUB_OUTPUT"
           echo "Signed with key alias $KEY_ALIAS"
+        id: signing
 
-      # build-apk.sh packs the patched engine, so it has to exist first. On the
-      # local runner keep runtime/.cache on host disk instead of uploading 100 MB
-      # over a slow link to GitHub's cache service.
-      - name: Use local runtime download cache on the self-hosted runner
-        if: ${{ startsWith(runner.name, 'dshgo-arch') }}
+      - name: Say what this build is
         run: |
-          keep="$HOME/.cache/dsh-ci/$RUNNER_NAME/runtime-downloads"
-          mkdir -p "$keep"
-          rm -rf runtime/.cache
-          ln -s "$keep" runtime/.cache
+          {
+            echo "### ${{ steps.version.outputs.name }}"
+            if [ "${{ steps.signing.outputs.signed }}" = "true" ]; then
+              echo "- Signed with the release key."
+            else
+              echo "- **Debug-signed.** No release key in this repository: the APK installs beside a released DSH Go, not over it. Do not publish it."
+            fi
+            if [ -f "$HOME/keys/dsh-go/companion-pack-whale-girl.zip" ]; then
+              echo "- Companion pack: from the runner."
+            else
+              echo "- **No companion pack** (\`--no-companion\`)."
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
 
+      # build-apk.sh packs the patched engine, so it has to exist first. The
+      # download cache survives between runs; the patches themselves are in the
+      # repo, where checkout would wipe runtime/out anyway.
       - name: Restore the runtime download cache
         id: runtime-cache
-        if: ${{ !startsWith(runner.name, 'dshgo-arch') }}
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: runtime/.cache
@@ -129,39 +255,72 @@ jobs:
         run: bash runtime/build-runtime.sh arm64-v8a
 
       - name: Save the runtime download cache
-        if: ${{ always() && !startsWith(runner.name, 'dshgo-arch') }}
+        if: always()
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: runtime/.cache
           key: ${{ steps.runtime-cache.outputs.cache-primary-key }}
 
+      # The Flutter template's settings.gradle.kts reads flutter.sdk from here,
+      # and a fresh checkout has neither this file nor app/.dart_tool.
+      - name: Resolve Dart packages and local.properties
+        working-directory: app
+        run: |
+          set -euo pipefail
+          flutter pub get --enforce-lockfile
+          printf 'sdk.dir=%s\nflutter.sdk=%s\n' "$ANDROID_HOME" "$FLUTTER_ROOT" > android/local.properties
+
+      # lib/l10n/gen is generated output. Rebuild it from lib/l10n/parts/*.arb so a
+      # checkout whose gen/ is stale (or hand-patched) cannot fail the AOT compile
+      # with a missing or malformed getter three minutes into Gradle.
+      - name: Regenerate localization
+        working-directory: app
+        run: |
+          set -euo pipefail
+          python3 tool/l10n_merge.py
+          git diff --stat -- lib/l10n || true
+
+      # `flutter build apk` runs inside Gradle's compileFlutterBuildArm64Release,
+      # which prints one line and hides the Dart error above it. Analyze first, so
+      # a Dart mistake fails here with the file and line. Warnings and infos are
+      # not fatal; compile errors are.
+      - name: Analyze the Dart side
+        working-directory: app
+        run: flutter analyze --no-pub --no-fatal-warnings --no-fatal-infos
+
+      # `--no-companion` was decided above; pass it only when it was decided.
       - name: Build the signed arm64 APK
         env:
           VERSION_NAME: ${{ steps.version.outputs.name }}
-        run: tooling/build-apk.sh --keep-daemon --build-name "$VERSION_NAME"
+          COMPANION_FLAG: ${{ steps.companion.outputs.flag }}
+        run: |
+          set -euo pipefail
+          args=(--build-name "$VERSION_NAME")
+          [ -n "$COMPANION_FLAG" ] && args+=("$COMPANION_FLAG")
+          tooling/build-apk.sh "${args[@]}"
 
       # Android generates a fresh debug key when none exists, and a beta build
       # signed with that one would not install over an earlier beta build. Use
-      # the project's debug key; keep whatever the runner already has.
+      # the project's debug key; keep whatever the runner already has. A hosted
+      # runner starts empty every time, so the secret is what makes upgrades work.
       - name: Materialize the debug key
-        if: inputs.include_debug
         env:
           DEBUG_KEYSTORE_BASE64: ${{ secrets.ANDROID_DEBUG_KEYSTORE_BASE64 }}
         run: |
           set -euo pipefail
           dest="$HOME/.android/debug.keystore"
+          mkdir -p "$HOME/.android"
           if [ -s "$dest" ]; then
             echo "Keeping the debug key already on this runner"
-          else
-            : "${DEBUG_KEYSTORE_BASE64:?missing ANDROID_DEBUG_KEYSTORE_BASE64}"
-            mkdir -p "$HOME/.android"
+          elif [ -n "${DEBUG_KEYSTORE_BASE64:-}" ]; then
             umask 077
             printf '%s' "$DEBUG_KEYSTORE_BASE64" | base64 -d > "$dest"
             umask 022
+          else
+            echo "::warning title=Debug key missing::ANDROID_DEBUG_KEYSTORE_BASE64 is not set; Android will generate a throwaway key and this beta APK will not install over an earlier one."
           fi
 
       - name: Build the debug APK for the beta channel
-        if: inputs.include_debug
         env:
           VERSION_NAME: ${{ steps.version.outputs.name }}
         run: tooling/build-apk.sh --debug --no-star --build-name "$VERSION_NAME"
@@ -170,19 +329,14 @@ jobs:
         id: assets
         env:
           VERSION_NAME: ${{ steps.version.outputs.name }}
-          INCLUDE_DEBUG: ${{ inputs.include_debug }}
         run: |
           set -euo pipefail
           out=app/build/app/outputs/flutter-apk
-          rm -f "$out"/dsh-go-*.apk "$out/SHA256SUMS"
           release_apk="dsh-go-$VERSION_NAME-arm64.apk"
+          debug_apk="dsh-go-$VERSION_NAME-arm64-debug.apk"
           mv "$out/app-arm64-release.apk" "$out/$release_apk"
-          debug_apk=""
-          if [ "$INCLUDE_DEBUG" = "true" ]; then
-            debug_apk="dsh-go-$VERSION_NAME-arm64-debug.apk"
-            mv "$out/app-arm64-debug.apk" "$out/$debug_apk"
-          fi
-          (cd "$out" && sha256sum "$release_apk" ${debug_apk:+"$debug_apk"} > SHA256SUMS)
+          mv "$out/app-arm64-debug.apk" "$out/$debug_apk"
+          sha256sum "$out/$release_apk" "$out/$debug_apk" > "$out/SHA256SUMS"
           {
             echo "release=$release_apk"
             echo "debug=$debug_apk"
@@ -199,7 +353,8 @@ jobs:
         with:
           name: apk-${{ steps.version.outputs.name }}
           path: |
-            ${{ steps.assets.outputs.out }}/dsh-go-*.apk
+            ${{ steps.assets.outputs.out }}/${{ steps.assets.outputs.release }}
+            ${{ steps.assets.outputs.out }}/${{ steps.assets.outputs.debug }}
             ${{ steps.assets.outputs.out }}/SHA256SUMS
           retention-days: 14
 
@@ -213,9 +368,6 @@ jobs:
           DEBUG_APK: ${{ steps.assets.outputs.debug }}
         run: |
           set -euo pipefail
-          assets=("$OUT/$RELEASE_APK")
-          [ -n "$DEBUG_APK" ] && assets+=("$OUT/$DEBUG_APK")
-          assets+=("$OUT/SHA256SUMS")
           gh release upload "v$VERSION_NAME" \
-            "${assets[@]}" \
+            "$OUT/$RELEASE_APK" "$OUT/$DEBUG_APK" "$OUT/SHA256SUMS" \
             --clobber --repo "$GITHUB_REPOSITORY"

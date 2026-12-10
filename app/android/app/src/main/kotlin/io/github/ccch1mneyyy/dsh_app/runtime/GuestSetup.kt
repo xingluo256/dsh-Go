@@ -169,6 +169,7 @@ object GuestSetup {
         phoneControl: Boolean = false,
         visualReplies: Boolean = true,
         directEngine: Boolean = false,
+        chroot: Boolean = false,
         nativeLocale: String = "zh-CN",
     ) {
         try {
@@ -181,12 +182,16 @@ object GuestSetup {
                 existing?.startsWith(AGENTS_MARKER) != true) return
             val english = nativeLocale == "en"
             val instructions = if (english) AGENTS_MD_EN else AGENTS_MD
-            val environment = if (directEngine) {
+            val environment = if (directEngine || chroot) {
                 val directInstructions = if (english) {
                     instructions.replace(DIRECT_ENVIRONMENT_FROM_EN, DIRECT_ENVIRONMENT_TO_EN)
                 } else {
                     // l10n:keep agent prompt
-                    instructions.replace("Ubuntu 24.04 环境里（proot，免 Root）", "Ubuntu 24.04 运行环境里（引擎直接启动，bash/git/python/apt 工具仍经 proot）")
+                    instructions.replace(
+                        "Ubuntu 24.04 环境里（proot，免 Root）",
+                        if (chroot) "Ubuntu 24.04 运行环境里（root + chroot，没有 PRoot 的 ptrace 转换）"
+                        else "Ubuntu 24.04 运行环境里（引擎直接启动，bash/git/python/apt 工具仍经 proot）",
+                    )
                 }
                 val pathNote = if (english) DIRECT_PATH_NOTE_EN else {
                     // l10n:keep agent prompt
@@ -194,7 +199,7 @@ object GuestSetup {
                 }
                 directInstructions.replace("`/root/workspace`", "`${rootfs.canonicalPath}/root/workspace`") + pathNote
             } else instructions
-            val text = environment.replace(
+            val body = environment.replace(
                 "{STORAGE_LINE}",
                 if (phoneStorage) {
                     if (english) STORAGE_GRANTED_EN else {
@@ -213,12 +218,12 @@ object GuestSetup {
                 if (english) PhoneGuest.AGENTS_SECTION_EN else PhoneGuest.AGENTS_SECTION
             } else "") + (if (english) DIAGNOSTICS_SECTION_EN else DIAGNOSTICS_SECTION).replace(
                 "{PATH}",
-                if (directEngine) "${rootfs.canonicalPath}/root/.dsh/dsh-app/diagnostics.md"
+                if (directEngine || chroot) "${rootfs.canonicalPath}/root/.dsh/dsh-app/diagnostics.md"
                 else "\$DSH_HOME/dsh-app/diagnostics.md",
             )
             file.parentFile?.mkdirs()
             // Read shared contents, but publish changes at their guest name.
-            if (existing != text) SafeMode.writeAtomic(agentsWriteTarget(rootfs, file), text)
+            if (existing != body) SafeMode.writeAtomic(agentsWriteTarget(rootfs, file), body)
         } catch (_: Exception) {
         }
     }

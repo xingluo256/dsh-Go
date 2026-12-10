@@ -62,6 +62,28 @@ import 'app_localizations_zh.dart';
 /// be consistent with the languages listed in the L10n.supportedLocales
 /// property.
 abstract class L10n {
+
+  /// No description provided for @searchKwRootAccess.
+  ///
+  /// In en, this message translates to:
+  /// **'root,su,chroot,uid,superuser,privilege'**
+  String get searchKwRootAccess;
+
+  /// No description provided for @searchKwMcpServers.
+  ///
+  /// In en, this message translates to:
+  /// **'mcp,server,ida,tools,plugin,mcp-server'**
+  String get searchKwMcpServers;
+
+
+  /// In en, this message translates to:
+  /// **'Root access'**
+  String get rootAccessTitle;
+
+  /// In en, this message translates to:
+  /// **'MCP servers'**
+  String get mcpServersTitle;
+
   L10n(String locale) : localeName = intl.Intl.canonicalizedLocale(locale.toString());
 
   final String localeName;
