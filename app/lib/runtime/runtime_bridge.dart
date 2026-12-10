@@ -905,7 +905,7 @@ class RuntimeBridge {
       RootProbe.fromMap(
         await _methods.invokeMapMethod<Object?, Object?>('setRootAccess', {
               'mode': mode,
-              if (template != null) 'template': template,
+              'template': ?template,
             }) ??
             const {},
       );

@@ -212,8 +212,8 @@ class _McpEditDialogState extends State<_McpEditDialog> {
   late final TextEditingController _command;
   late final TextEditingController _args;
   late final TextEditingController _url;
+  late final TextEditingController _timeout;
   late String _transport;
-  late String _timeout;
 
   @override
   void initState() {
@@ -224,7 +224,7 @@ class _McpEditDialogState extends State<_McpEditDialog> {
     _args = TextEditingController(text: e?.args.join(' ') ?? '');
     _url = TextEditingController(text: e?.url ?? 'http://127.0.0.1:13337/mcp');
     _transport = e?.transport ?? 'http';
-    _timeout = '${((e?.timeoutMs ?? 300000) / 1000).round()}';
+    _timeout = TextEditingController(text: '${((e?.timeoutMs ?? 300000) / 1000).round()}');
   }
 
   @override
@@ -233,6 +233,7 @@ class _McpEditDialogState extends State<_McpEditDialog> {
     _command.dispose();
     _args.dispose();
     _url.dispose();
+    _timeout.dispose();
     super.dispose();
   }
 
@@ -242,7 +243,7 @@ class _McpEditDialogState extends State<_McpEditDialog> {
   void _submit() {
     final name = _name.text.trim();
     if (!RegExp(r'^[A-Za-z0-9_-]{1,32}$').hasMatch(name)) return;
-    final seconds = int.tryParse(_timeout.trim()) ?? 300;
+    final seconds = int.tryParse(_timeout.text.trim()) ?? 300;
     final entry = McpServerEntry(
       name: name,
       transport: _transport,
