@@ -206,6 +206,7 @@ class RuntimeStatus {
     this.chrootEngineEnabled = false,
     this.chrootEngineAvailable = false,
     this.chrootEngineActive = false,
+    this.chrootHolders = 0,
     this.rootMode = 'off',
     this.rootTemplate = '',
     this.rootAvailable = false,
@@ -302,6 +303,9 @@ class RuntimeStatus {
   final bool chrootEngineEnabled;
   final bool chrootEngineAvailable;
   final bool chrootEngineActive;
+
+  /// 还持有这棵树的 uid 0 进程数。大于 1 说明上一次运行没退干净，下次启动会先清掉。
+  final int chrootHolders;
 
   /// Root access: `off`, `auto` or `custom`; [rootDetail] is the last probe
   /// (`ok`, `notRooted`, `denied`, `timeout`, `noCommand`, `badTemplate`, `off`).
@@ -417,6 +421,7 @@ class RuntimeStatus {
     chrootEngineEnabled: map['chrootEngineEnabled'] == true,
     chrootEngineAvailable: map['chrootEngineAvailable'] == true,
     chrootEngineActive: map['chrootEngineActive'] == true,
+    chrootHolders: (map['chrootHolders'] as num?)?.toInt() ?? 0,
     rootMode: map['rootMode'] as String? ?? 'off',
     rootTemplate: map['rootTemplate'] as String? ?? '',
     rootAvailable: map['rootAvailable'] == true,

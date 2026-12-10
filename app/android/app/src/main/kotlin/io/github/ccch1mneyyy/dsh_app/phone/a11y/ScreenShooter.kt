@@ -17,6 +17,7 @@ import android.graphics.Typeface
 import android.os.Build
 import android.os.SystemClock
 import android.view.Display
+import io.github.ccch1mneyyy.dsh_app.phone.RootCapture
 import java.io.ByteArrayOutputStream
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executor
@@ -159,8 +160,15 @@ internal class ScreenShooter(private val service: AccessibilityService, private 
 
     private class Raw(val bitmap: Bitmap?, val secure: Boolean, val error: String?, val takenAtMillis: Long? = null, val capturedUptimeMs: Long = 0)
 
-    private fun capture(timeoutMs: Long, start: (AccessibilityService.TakeScreenshotCallback) -> Unit): Raw {
-        if (Build.VERSION.SDK_INT < 30) return Raw(null, false, "unsupported")
+    private fun capture(timeoutMs: Long, start: (AccessibilityService.TakeScreenshotCallback) -&gt; Unit): Raw {
+        // Root first: `screencap` needs no accessibility service at all, so a phone with uid 0
+        // can take frames with the service switched off. Falls through to the service below when
+        // root is off, the probe failed, or this frame could not be read.
+        val fromRoot = RootCapture.capture(service)
+        if (fromRoot != null) {
+            return Raw(fromRoot, false, null, System.currentTimeMillis(), SystemClock.uptimeMillis())
+        }
+        if (Build.VERSION.SDK_INT &lt; 30) return Raw(null, false, "unsupported")
         val deadline = SystemClock.uptimeMillis() + timeoutMs
         repeat(2) { attempt ->
             val latch = CountDownLatch(1)

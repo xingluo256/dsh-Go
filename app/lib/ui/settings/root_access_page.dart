@@ -197,6 +197,8 @@ class _RootAccessPageState extends ConsumerState<RootAccessPage> {
               title: 'chroot',
               subtitle: !status.chrootEngineAvailable && !status.chrootEngineEnabled
                   ? _t('需要 root，且宿主有 chroot 或 busybox', 'Needs root and a host chroot or busybox')
+                  : status.chrootHolders > 0 && !running
+                  ? _t('还有 ${status.chrootHolders} 个旧进程占着树，下次启动会先清掉', '${status.chrootHolders} old process(es) still hold the tree; the next start clears them')
                   : running
                   ? _t('先停引擎再改', 'Stop the engine first')
                   : _t('开 root 后再开这个；它优先于 tawcroot 与 Direct', 'Turn this on after root; it outranks tawcroot and Direct'),
