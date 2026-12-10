@@ -26,14 +26,14 @@ object RootCapture {
     private const val FAIL_BACKOFF_MS = 5_000L
 
     fun usable(context: Context): Boolean = try {
-        RootAccess.mode(context) != RootMode.OFF &amp;&amp;
+        RootAccess.mode(context) != RootMode.OFF &&
             RootAccess.lastProbe(context)?.available == true
     } catch (_: Exception) {
         false
     }
 
     /**
-     * 拍一帧。[display] 0 表示主屏；`-d &lt;id&gt;` 可以拍别的虚拟屏。
+     * 拍一帧。[display] 0 表示主屏；`-d <id>` 可以拍别的虚拟屏。
      * 返回 null 表示拿不到（无 root、超时、编码失败、或刚失败过）。
      */
     fun capture(context: Context, display: Int = 0): Bitmap? {
@@ -41,19 +41,19 @@ object RootCapture {
         // A device that just failed (secure window, no screencap, su timeout) must not pay the
         // process spawn again on every frame: the caller falls back to the accessibility path.
         val now = System.currentTimeMillis()
-        if (now - lastFailureAt &lt; FAIL_BACKOFF_MS) return null
+        if (now - lastFailureAt < FAIL_BACKOFF_MS) return null
         val out = File(context.cacheDir, NAME)
         try {
             out.delete()
             // -p 是 PNG 直出；不指定会写到一个不可用的流。写到 app 缓存目录，
             // 由 uid 0 写、app 读，所以最后要放开读权限。
             val line = "screencap -p -d $display " + RootAccess.quote(out.absolutePath) +
-                " &amp;&amp; chmod 0644 " + RootAccess.quote(out.absolutePath)
+                " && chmod 0644 " + RootAccess.quote(out.absolutePath)
             RootAccess.run(context, line, TIMEOUT_MS) ?: run {
                 lastFailureAt = now
                 return null
             }
-            if (!out.isFile || out.length() &lt;= 0L) {
+            if (!out.isFile || out.length() <= 0L) {
                 lastFailureAt = now
                 return null
             }

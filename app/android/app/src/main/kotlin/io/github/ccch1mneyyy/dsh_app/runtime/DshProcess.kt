@@ -116,9 +116,13 @@ class DshProcess(
         // of the first and the settings page shows two live trees. Also runs after chroot is turned
         // off, because the leftovers are still uid 0.
         if (chrootWanted || RootAccess.chrootSaved(context)) {
-            val left = ChrootLaunch.stopLeftovers(context, rootfs)
-            if (left > 0) {
-                listener.onLog("[dsh-app] ended $left process(es) still holding the tree from an earlier chroot run", "system")
+            when (val left = ChrootLaunch.stopLeftovers(context, rootfs)) {
+                null -> listener.onLog(
+                    "[dsh-app] could not sweep an earlier chroot tree (root command unavailable); a second engine may start alongside it",
+                    "system",
+                )
+                0 -> Unit
+                else -> listener.onLog("[dsh-app] ended $left process(es) still holding the tree from an earlier chroot run", "system")
             }
         }
         if (tidy && cleanup.complete) selection = tidyLinks(binds)
@@ -435,7 +439,9 @@ class DshProcess(
                     // A root-owned tree is invisible to the app-uid sweep above, and a run that
                     // crashed before `chroot` was set still leaves uid 0 processes behind, so this
                     // is unconditional and cheap when the tree is empty.
-                    ChrootLaunch.stopLeftovers(context, rootfs)
+                    if (ChrootLaunch.stopLeftovers(context, rootfs) == null) {
+                        listener.onLog("[dsh-app] stop: the tree could not be swept (root command unavailable); it may still be running", "system")
+                    }
                     p.waitFor()
                 }
             }
@@ -454,14 +460,14 @@ class DshProcess(
     }
 
     /**
-     * The guest pid the launch command wrote, accepted only while `/proc/&lt;pid&gt;/root` still points
+     * The guest pid the launch command wrote, accepted only while `/proc/<pid>/root` still points
      * at a tree with this one's name. Under chroot the process is uid 0, so an app-uid scan never
      * sees it. The compare is by suffix, because a tree that survived an uninstall is reported as
-     * `&lt;uuid&gt;==deleted==/files/runtime/rootfs (deleted)` and never equals the current path.
+     * `<uuid>==deleted==/files/runtime/rootfs (deleted)` and never equals the current path.
      */
     private fun chrootPid(): Int? = try {
         val pid = File(rootfs, "tmp/dsh-web.pid").takeIf { it.isFile }?.readText()?.trim()?.toIntOrNull()
-        if (pid == null || pid &lt;= 0) null else {
+        if (pid == null || pid <= 0) null else {
             val link = Os.readlink("/proc/$pid/root").trimEnd('/')
             val tail = "/files/runtime/${rootfs.name}"
             if (link == rootfs.canonicalPath.trimEnd('/') || link.endsWith(tail) || link.endsWith("$tail (deleted)")) pid else null

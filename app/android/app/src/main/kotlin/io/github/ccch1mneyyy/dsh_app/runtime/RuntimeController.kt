@@ -285,8 +285,11 @@ class RuntimeController private constructor(private val app: Context) : DshProce
             // Turning it off is exactly when a forgotten tree hurts: its uid 0 processes are
             // still running, and the next PRoot start would sit on top of them.
             worker.execute {
-                val left = ChrootLaunch.stopLeftovers(app, installer.rootfs)
-                if (left > 0) log("[dsh-app] chroot ended; closed $left process(es) that still held the tree", "system")
+                when (val left = ChrootLaunch.stopLeftovers(app, installer.rootfs)) {
+                    null -> log("[dsh-app] chroot ended but the tree could not be swept (root command unavailable)", "system")
+                    0 -> Unit
+                    else -> log("[dsh-app] chroot ended; closed $left process(es) that still held the tree", "system")
+                }
             }
         }
         emitStatus()

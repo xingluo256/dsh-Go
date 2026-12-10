@@ -179,14 +179,18 @@ object ChrootLaunch {
      * Ends every process whose root is this tree, whatever its uid, and undoes the mounts.
      * The app-uid sweep ([DshProcess.reapStrays]) cannot see a chroot tree: those processes
      * run as uid 0, so a start that only trusts that sweep happily launches a second copy
-     * while the first keeps running. Returns how many processes were holding the tree.
+     * while the first keeps running.
      *
      * Matching is by suffix, not by an exact path compare: Android reports a tree that survived
-     * an uninstall/reinstall as `/data/user/0/&lt;uuid&gt;==deleted==/files/runtime/rootfs (deleted)`,
+     * an uninstall/reinstall as `/data/user/0/<uuid>==deleted==/files/runtime/rootfs (deleted)`,
      * and an exact compare against the current canonical path never matches those. Left alone
      * they keep listening on their ports and holding their mounts across reinstalls.
+     *
+     * Returns the number of processes ended, or **null when the root command never ran** (su
+     * refused, timed out, or no template). The caller must treat null as "unknown, not zero":
+     * silently reporting 0 would make a failed sweep look like an empty tree.
      */
-    fun stopLeftovers(context: Context, rootfs: File): Int {
+    fun stopLeftovers(context: Context, rootfs: File): Int? {
         val root = try { rootfs.canonicalPath } catch (_: Exception) { rootfs.absolutePath }
         val script = File(RootAccess.scriptDirectory(context), "chroot-cleanup.sh")
         val text = buildString {
@@ -221,8 +225,8 @@ object ChrootLaunch {
         dir.mkdirs()
         script.writeText(text)
         script.setExecutable(true, true)
-        val out = RootAccess.run(context, "/system/bin/sh " + quote(script.path), 15_000L) ?: return 0
-        return Regex("cleaned=(\\d+)").find(out)?.groupValues?.get(1)?.toIntOrNull() ?: 0
+        val out = RootAccess.run(context, "/system/bin/sh " + quote(script.path), 15_000L) ?: return null
+        return Regex("cleaned=(\\d+)").find(out)?.groupValues?.get(1)?.toIntOrNull()
     }
 
     /** How many processes still hold the tree; a cheap read for the settings page. */
