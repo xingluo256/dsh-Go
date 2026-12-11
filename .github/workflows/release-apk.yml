@@ -289,6 +289,20 @@ jobs:
         run: flutter analyze --no-pub --no-fatal-warnings --no-fatal-infos
 
       # `--no-companion` was decided above; pass it only when it was decided.
+      # The packaged APK is ~500 MB (the runtime alone is 149 MB of assets), and
+      # AGP builds its zip index in memory. The project ships -Xmx2560m, which is
+      # enough on a developer machine where the Gradle cache is warm, but on a cold
+      # hosted runner :app:packageArm64Release dies inside
+      # IncrementalSplitterRunnable with no stack trace at all. Raise it here so the
+      # repository default stays what local builds expect.
+      - name: Raise the Gradle heap and report free space
+        run: |
+          set -euo pipefail
+          f=app/android/gradle.properties
+          sed -i 's|^org.gradle.jvmargs=.*|org.gradle.jvmargs=-Xmx6g -XX:MaxMetaspaceSize=1g -XX:ReservedCodeCacheSize=512m -XX:+HeapDumpOnOutOfMemoryError|' "$f"
+          grep '^org.gradle.jvmargs' "$f"
+          df -h /
+
       - name: Build the signed arm64 APK
         env:
           VERSION_NAME: ${{ steps.version.outputs.name }}
@@ -297,7 +311,7 @@ jobs:
           set -euo pipefail
           args=(--build-name "$VERSION_NAME")
           [ -n "$COMPANION_FLAG" ] && args+=("$COMPANION_FLAG")
-          tooling/build-apk.sh "${args[@]}"
+          tooling/build-apk.sh "${args[@]}" -- --stacktrace
 
       - name: Rename to the release asset name
         id: assets
