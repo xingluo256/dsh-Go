@@ -57,8 +57,8 @@ object ChrootLaunch {
         rootfs: File,
         prootArgv: List<String>,
         hostEnvironment: Map<String, String>,
-        /** The app's own pid; the launcher exits the tree when this process is gone. */
-        appPid: Int,
+        /** The app's own pid; the launcher ends the tree when this process is gone. */
+        appPid: Int = 0,
     ): Plan {
         val rootPath = rootfs.canonicalPath
         val envAt = prootArgv.indexOf("/usr/bin/env")
@@ -98,7 +98,6 @@ object ChrootLaunch {
             append("#!/system/bin/sh\n")
             append("# dsh-app chroot launcher — rewritten at every start; edits do not survive.\n")
             append("R=").append(quote(rootPath)).append('\n')
-            append("U=").append(quote(rootPath.substringAfterLast('/'))).append('\n')
             append("UNDO=").append(quote(binds.asReversed().joinToString(" ") { it.second })).append('\n')
             append("undo() { for g in \$UNDO; do umount \"\$R\$g\" 2>/dev/null; done; }\n")
             append("if [ \"\${1:-}\" != __inner ]; then\n")
@@ -118,35 +117,40 @@ object ChrootLaunch {
                 append(" 2>/dev/null\n")
             }
             // Run the engine in the background so this script stays alive as its supervisor.
-            // The app's own pid is watched here: a tree that outlives the app keeps its port and
-            // its mounts, and the next start would stack a second engine on top of it. When the
-            // app is gone, or the engine exits on its own, everything still rooted in this tree
-            // is killed and the mounts are undone before this script returns.
-            append("APP=").append(appPid.toString()).append('\n')
-            append("\$CH ").append(quote(rootPath))
-            for (arg in tail) append(' ').append(quote(arg))
-            append(" &\n")
-            append("WPID=\$!\n")
-            append("while kill -0 \"\$APP\" 2>/dev/null; do\n")
-            append("  kill -0 \"\$WPID\" 2>/dev/null || break\n")
-            append("  sleep 3\n")
-            append("done\n")
-            append("for p in /proc/[0-9]*; do\n")
-            append("  pid=\${p#/proc/}\n")
-            append("  [ \"\$pid\" = \"\$\$\" ] && continue\n")
-            append("  r=\$(readlink \"\$p/root\" 2>/dev/null)\n")
-            // `(` inside a case pattern is syntax, so both deletable names are built once and
-            // quoted; matching stays a glob on the whole string.
-            append("  D=\"\$R (deleted)\"\n")
-            append("  T=\"/files/runtime/\$U\"\n")
-            append("  TD=\"\$T (deleted)\"\n")
-            append("  case \"\$r\" in \"\$R\"|\"\$D\"|*\"\$T\"|*\"\$TD\")\n")
-            append("    kill -9 \"\$pid\" 2>/dev/null\n")
-            append("    ;;\n")
-            append("  esac\n")
-            append("done\n")
-            append("wait \"\$WPID\" 2>/dev/null\n")
-            append("code=\$?\n")
+            // Without this the tree outlives the app: the engine kept its port and its mounts,
+            // and every later start stacked another one on top.
+            if (appPid > 0) {
+                append("APP=").append(appPid.toString()).append('\n')
+                append("\$CH ").append(quote(rootPath))
+                for (arg in tail) append(' ').append(quote(arg))
+                append(" &\n")
+                append("WPID=\$!\n")
+                append("while kill -0 \"\$APP\" 2>/dev/null; do\n")
+                append("  kill -0 \"\$WPID\" 2>/dev/null || break\n")
+                append("  sleep 3\n")
+                append("done\n")
+                append("for p in /proc/[0-9]*; do\n")
+                append("  pid=\${p#/proc/}\n")
+                append("  [ \"\$pid\" = \"\$\$\" ] && continue\n")
+                append("  r=\$(readlink \"\$p/root\" 2>/dev/null)\n")
+                // A `(` outside quotes is shell syntax, so both deletable names come from vars.
+                append("  D=\"\$R (deleted)\"\n")
+                append("  U=").append(quote(rootfs.name)).append('\n')
+                append("  T=\"/files/runtime/\$U\"\n")
+                append("  TD=\"\$T (deleted)\"\n")
+                append("  case \"\$r\" in \"\$R\"|\"\$D\"|*\"\$T\"|*\"\$TD\")\n")
+                append("    kill -9 \"\$pid\" 2>/dev/null\n")
+                append("    ;;\n")
+                append("  esac\n")
+                append("done\n")
+                append("wait \"\$WPID\" 2>/dev/null\n")
+                append("code=\$?\n")
+            } else {
+                append("\$CH ").append(quote(rootPath))
+                for (arg in tail) append(' ').append(quote(arg))
+                append('\n')
+                append("code=\$?\n")
+            }
             append("undo\n")
             append("exit \$code\n")
         }
@@ -176,82 +180,42 @@ object ChrootLaunch {
     }
 
     /**
-     * Ends every process whose root is this tree, whatever its uid, and undoes the mounts.
-     * The app-uid sweep ([DshProcess.reapStrays]) cannot see a chroot tree: those processes
-     * run as uid 0, so a start that only trusts that sweep happily launches a second copy
-     * while the first keeps running.
+     * Undoes the bind mounts and kills anything still holding the tree; safe to call when idle.
      *
-     * Matching is by suffix, not by an exact path compare: Android reports a tree that survived
-     * an uninstall/reinstall as `/data/user/0/<uuid>==deleted==/files/runtime/rootfs (deleted)`,
-     * and an exact compare against the current canonical path never matches those. Left alone
-     * they keep listening on their ports and holding their mounts across reinstalls.
-     *
-     * Returns the number of processes ended, or **null when the root command never ran** (su
-     * refused, timed out, or no template). The caller must treat null as "unknown, not zero":
-     * silently reporting 0 would make a failed sweep look like an empty tree.
+     * Matching is by suffix, not an exact path compare: Android reports a tree that survived an
+     * uninstall/reinstall as `<uuid>==deleted==/files/runtime/rootfs (deleted)`, which never
+     * equals the current canonical path. Those leftovers keep their ports and mounts forever.
      */
-    fun stopLeftovers(context: Context, rootfs: File): Int? {
+    fun stopLeftovers(context: Context, rootfs: File) {
         val root = try { rootfs.canonicalPath } catch (_: Exception) { rootfs.absolutePath }
         val script = File(RootAccess.scriptDirectory(context), "chroot-cleanup.sh")
         val text = buildString {
             append("#!/system/bin/sh\n")
             append("R=").append(quote(root)).append('\n')
-            // Both a live and a `(deleted)` tree end with this tail; specific enough that another
-            // app's own rootfs (proot-distro keeps one under a different name) never matches.
-            append("T=/files/runtime/").append(rootfs.name).append("\n")
-            append("D=").append(quote("$root (deleted)")).append("\n")
-            append("TD=\"/files/runtime/").append(rootfs.name).append(" (deleted)\"\n")
-            append("n=0\n")
+            append("D=\"").append(root.replace("\"", "\\\"")).append(" (deleted)\"\n")
+            append("T=/files/runtime/").append(rootfs.name).append('\n')
+            append("TD=\"\$T (deleted)\"\n")
             append("# Anything still running inside the tree keeps its mounts busy: end it first.\n")
             append("for p in /proc/[0-9]*; do\n")
             append("  pid=\${p#/proc/}\n")
             append("  [ \"\$pid\" = \"\$\$\" ] && continue\n")
             append("  r=\$(readlink \"\$p/root\" 2>/dev/null)\n")
-            append("  case \"\$r\" in\n")
-            append("    \"\$R\"|\"\$D\"|*\"\$T\"|*\"\$TD\")\n")
-            append("      n=\$((n+1))\n")
-            append("      kill -9 \"\$pid\" 2>/dev/null\n")
-            append("      ;;\n")
+            append("  case \"\$r\" in \"\$R\"|\"\$D\"|*\"\$T\"|*\"\$TD\")\n")
+            append("    kill -9 \"\$pid\" 2>/dev/null\n")
+            append("    ;;\n")
             append("  esac\n")
             append("done\n")
-            append("for g in /dev/shm /sys/fs/selinux /dev/stdout /dev/stderr /dev/stdin /dev/fd ")
-            append("+ \"/dev/random /dev /proc /sys /system /apex /sdcard /storage\"; do\n")
+            append("for g in /dev/shm /sys/fs/selinux /dev/stdout /dev/stderr /dev/stdin /dev/fd "
+                + "/dev/random /dev /proc /sys /system /apex /sdcard /storage; do\n")
             append("  umount \"\$R\$g\" 2>/dev/null\n")
             append("done\n")
-            append("echo \"cleaned=\$n\"\n")
             append("exit 0\n")
         }
         val dir = RootAccess.scriptDirectory(context)
         dir.mkdirs()
         script.writeText(text)
         script.setExecutable(true, true)
-        val out = RootAccess.run(context, "/system/bin/sh " + quote(script.path), 15_000L) ?: return null
-        return Regex("cleaned=(\\d+)").find(out)?.groupValues?.get(1)?.toIntOrNull()
-    }
-
-    /** How many processes still hold the tree; a cheap read for the settings page. */
-    fun holdCount(context: Context, rootfs: File): Int = try {
-        val root = try { rootfs.canonicalPath } catch (_: Exception) { rootfs.absolutePath }
-        val out = RootAccess.run(
-            context,
-            buildString {
-                append("n=0; R=").append(quote(root)).append("; ")
-                // A `(` outside quotes is shell syntax even inside a case pattern, so every
-                // pattern that may end in ` (deleted)` is assembled from variables.
-                append("D=\"\$R\"; TD=\"\$R (deleted)\"; ")
-                append("SFX=\"*/files/runtime/").append(rootfs.name).append("\"; ")
-                append("SFD=\"\$SFX (deleted)\"; ")
-                append("for p in /proc/[0-9]*; do ")
-                append("r=\$(readlink \"\$p/root\" 2>/dev/null); ")
-                append("case \"\$r\" in \"\$D\"|\"\$TD\"|\"\$SFX\"|\"\$SFD\") n=\$((n+1));; esac; ")
-                append("done; echo \"n=\$n\"")
-            },
-            8_000L,
-        ) ?: ""
-        // The whole line above is validated as shell by hand; this keeps the parse honest.
-        Regex("n=(\\d+)").find(out)?.groupValues?.get(1)?.toIntOrNull() ?: 0
-    } catch (_: Exception) {
-        0
+        RootAccess.run(context, "/system/bin/sh " + quote(script.path), 15_000L)
     }
 
     class Unsupported(val reason: String) : IllegalArgumentException("chroot: unsupported launch ($reason)")
