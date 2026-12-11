@@ -49,6 +49,7 @@ object RootAccess {
     private const val KEY_MODE = "rootMode"
     private const val KEY_TEMPLATE = "rootTemplate"
     private const val KEY_CHROOT = "chrootEngine"
+    private const val KEY_FULL_DEVICE = "chrootFullDevice"
     private const val KEY_CHROOT_FAILED = "chrootEngineFailedRuntime"
     private const val KEY_DETAIL = "rootDetail"
     private const val KEY_AVAILABLE = "rootAvailable"
@@ -74,6 +75,17 @@ object RootAccess {
 
     @Synchronized fun setChrootSaved(context: Context, enabled: Boolean) {
         prefs(context).edit().putBoolean(KEY_CHROOT, enabled).apply()
+    }
+
+    /**
+     * Whether the chroot tree binds the whole device (`/data`, `/storage`, `/mnt`, vendor
+     * partitions). On, the Linux side sees and can modify every path the kernel exposes; off,
+     * only the phone's shared storage is reachable. Only meaningful with the chroot launch.
+     */
+    fun fullDeviceSaved(context: Context): Boolean = prefs(context).getBoolean(KEY_FULL_DEVICE, false)
+
+    @Synchronized fun setFullDeviceSaved(context: Context, enabled: Boolean) {
+        prefs(context).edit().putBoolean(KEY_FULL_DEVICE, enabled).apply()
     }
 
     /** Runtime version the chroot launch never got DSH up with; null means no failure on record. */

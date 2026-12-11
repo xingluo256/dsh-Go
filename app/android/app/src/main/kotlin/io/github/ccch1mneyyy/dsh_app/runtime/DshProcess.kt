@@ -244,7 +244,11 @@ class DshProcess(
         // no ptrace, no fake hard links. Anything the launcher cannot express keeps this start on
         // PRoot, with the reason recorded for the settings row.
         val chrootPlan = if (!chroot) null else try {
-            ChrootLaunch.prepare(context, rootfs, argv, env.toMap(), appPid = android.os.Process.myPid())
+            ChrootLaunch.prepare(
+                context, rootfs, argv, env.toMap(),
+                appPid = android.os.Process.myPid(),
+                fullDevice = RootAccess.fullDeviceSaved(context),
+            )
         } catch (e: ChrootLaunch.Unsupported) {
             listener.onLog("[dsh-app] chroot fallback: ${e.message}; compatible launch this time", "system")
             chroot = false

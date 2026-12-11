@@ -206,6 +206,7 @@ class RuntimeStatus {
     this.chrootEngineEnabled = false,
     this.chrootEngineAvailable = false,
     this.chrootEngineActive = false,
+    this.fullDeviceEnabled = false,
     this.chrootHolders = 0,
     this.rootMode = 'off',
     this.rootTemplate = '',
@@ -303,6 +304,9 @@ class RuntimeStatus {
   final bool chrootEngineEnabled;
   final bool chrootEngineAvailable;
   final bool chrootEngineActive;
+
+  /// chroot 树里 bind 了 /data、/storage、/mnt 和厂商分区：能看到并改动整个设备。
+  final bool fullDeviceEnabled;
 
   /// 还持有这棵树的 uid 0 进程数。大于 1 说明上一次运行没退干净，下次启动会先清掉。
   final int chrootHolders;
@@ -421,6 +425,7 @@ class RuntimeStatus {
     chrootEngineEnabled: map['chrootEngineEnabled'] == true,
     chrootEngineAvailable: map['chrootEngineAvailable'] == true,
     chrootEngineActive: map['chrootEngineActive'] == true,
+    fullDeviceEnabled: map['fullDeviceEnabled'] == true,
     chrootHolders: (map['chrootHolders'] as num?)?.toInt() ?? 0,
     rootMode: map['rootMode'] as String? ?? 'off',
     rootTemplate: map['rootTemplate'] as String? ?? '',
@@ -904,6 +909,10 @@ class RuntimeBridge {
 
   /// 真 chroot（需要 root）。开着时 tawcroot 与 Direct 自动关：一次只用一种启动方式。
   Future<void> setChrootEngine(bool enabled) => _methods.invokeMethod<void>('setChrootEngine', {'enabled': enabled});
+
+  /// 把整个设备挂进 chroot 树：/data、/storage、/mnt 和厂商分区。
+  /// 开着的引擎才能看到这些路径；改完要重启引擎。
+  Future<void> setFullDevice(bool enabled) => _methods.invokeMethod<void>('setFullDevice', {'enabled': enabled});
 
   /// Root 三档（`off` / `auto` / `custom`）；返回刚落盘的设置和一次真实探测结果。
   Future<RootProbe> setRootAccess({required String mode, String? template}) async =>

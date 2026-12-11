@@ -101,6 +101,17 @@ class _RootAccessPageState extends ConsumerState<RootAccessPage> {
     }
   }
 
+  Future<void> _setFullDevice(bool value) async {
+    setState(() => _busy = true);
+    try {
+      await ref.read(runtimeBridgeProvider).setFullDevice(value);
+    } catch (error) {
+      if (mounted) showBriefNotice(context, _t('改不了：$error', 'Cannot change: $error'));
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
   Future<void> _setRootInput(bool value) async {
     setState(() => _busy = true);
     try {
@@ -204,6 +215,18 @@ class _RootAccessPageState extends ConsumerState<RootAccessPage> {
                   : _t('开 root 后再开这个；它优先于 tawcroot 与 Direct', 'Turn this on after root; it outranks tawcroot and Direct'),
               value: status.chrootEngineEnabled,
               onChanged: _busy || running ? null : _setChroot,
+            ),
+            SettingsSwitchTile(
+              title: _t('挂载整个设备', 'Mount the whole device'),
+              subtitle: !status.chrootEngineEnabled
+                  ? _t('先开上面的 chroot；它只在 chroot 树里生效', 'Turn chroot on first; this only applies to the chroot tree')
+                  : running
+                  ? _t('先停引擎再改', 'Stop the engine first')
+                  : status.fullDeviceEnabled
+                  ? _t('/data、/storage、/mnt、/vendor、/product、/odm、/metadata 都挂进去了，能看到和改动全盘', '/data, /storage, /mnt, /vendor, /product, /odm and /metadata are mounted: every path is visible and writable')
+                  : _t('只挂 /sdcard 和 /storage；打开后 /data 里的其他应用数据也能读写', 'Only /sdcard and /storage are mounted; turn this on to reach other apps\' data under /data'),
+              value: status.fullDeviceEnabled,
+              onChanged: _busy || running || !status.chrootEngineEnabled ? null : _setFullDevice,
             ),
           ],
         ),

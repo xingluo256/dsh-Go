@@ -47,6 +47,13 @@ class PhoneBridge(
     private val skillWork: (McpServer.Dispatch.Skills) -> (() -> String) = { request ->
         { McpServer.error(request.id, McpServer.METHOD_NOT_FOUND, "Skill service unavailable") }
     },
+    /**
+     * Whether uid 0 may connect. True only while the app is configured to launch the engine with
+     * the chroot launcher: that tree runs as real root, so its relay arrives as uid 0 and the
+     * same-uid rule would drop every connection (phone control never comes up, and the guest
+     * retries forever, which is what made startup crawl).
+     */
+    private val allowRootPeer: () -> Boolean = { false },
 ) {
     class EndWork(val reply: String, val finish: () -> Unit)
     @Volatile private var running = false
@@ -144,6 +151,16 @@ class PhoneBridge(
 
     private fun current(token: String): Boolean = running && endpoint?.token == token
 
+    /**
+     * Which peer uids may talk to this bridge: this app always, uid 0 only while the chroot
+     * launcher is the configured one. Every connection still has to present this launch's token.
+     */
+    private fun peerAllowed(uid: Int): Boolean {
+        if (uid == Process.myUid()) return true
+        if (uid != 0) return false
+        return runCatching { allowRootPeer() }.getOrDefault(false)
+    }
+
     private fun acceptLocal(s: LocalServerSocket, token: String) {
         while (current(token)) {
             val sock: LocalSocket = try {
@@ -161,7 +178,12 @@ class PhoneBridge(
             } catch (_: Exception) {
                 -1
             }
-            if (uid != Process.myUid()) {
+            // The engine normally runs as this app's uid. With the chroot launch it runs as uid 0
+            // instead (real root), and the abstract socket carries the peer uid, so the old
+            // `uid != Process.myUid()` check dropped every connection: the guest kept reconnecting
+            // and phone control never came up. Root uid is accepted only while a chroot launch is
+            // configured; the socket is still app-private and still token-authenticated.
+            if (!peerAllowed(uid)) {
                 log("[dsh-app] phone bridge: refused a connection from uid $uid")
                 runCatching { sock.close() }
                 continue
@@ -183,7 +205,7 @@ class PhoneBridge(
                 return
             }
             val uid = loopbackPeerUid(sock.port, s.localPort)
-            if (uid != null && uid != Process.myUid()) {
+            if (uid != null && !peerAllowed(uid)) {
                 log("[dsh-app] phone bridge: refused a tcp connection from uid $uid")
                 runCatching { sock.close() }
                 continue

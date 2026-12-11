@@ -47,6 +47,7 @@ import io.github.ccch1mneyyy.dsh_app.phone.trace.PhoneTrace
 import io.github.ccch1mneyyy.dsh_app.phone.trace.PhoneTraceGate
 import io.github.ccch1mneyyy.dsh_app.phone.trace.PhoneTraceStore
 import io.github.ccch1mneyyy.dsh_app.phone.trace.PhoneTraceSelfCheck
+import io.github.ccch1mneyyy.dsh_app.runtime.RootAccess
 import io.github.ccch1mneyyy.dsh_app.runtime.RuntimeController
 import io.github.ccch1mneyyy.dsh_app.runtime.DshService
 import io.github.ccch1mneyyy.dsh_app.shortcuts.EntryActivity
@@ -283,7 +284,11 @@ class PhoneControl private constructor(private val app: Context) : PhoneEnv, Con
         } catch (_: PhoneTaskSessions.CapacityExceeded) {
             PhoneBridge.EndWork(McpServer.error(end.id, -32000, PhoneTaskSessions.CAPACITY_MESSAGE)) {}
         }
-    }, ::prepareSkillRpc)
+    }, ::prepareSkillRpc,
+        // The engine runs as uid 0 under the chroot launcher; without this every relay
+        // connection is dropped as a foreign uid and phone control never comes up.
+        allowRootPeer = { RootAccess.chrootSaved(app) },
+    )
 
     /** Independent of companion admission: the normal master switch, owner and user gate apply. */
     internal fun newDebugProbeRun(): PhoneProbeRun {

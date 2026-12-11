@@ -209,6 +209,7 @@ class RuntimeController private constructor(private val app: Context) : DshProce
             "chrootEngineEnabled" to chrootEngine().enabled,
             "chrootEngineAvailable" to chrootAvailable,
             "chrootEngineActive" to (process?.executionMode == "chroot"),
+            "fullDeviceEnabled" to RootAccess.fullDeviceSaved(app),
             "rootMode" to RootAccess.mode(app).wire,
             "rootTemplate" to RootAccess.template(app),
             "rootAvailable" to (rootSnapshot?.available == true),
@@ -288,6 +289,17 @@ class RuntimeController private constructor(private val app: Context) : DshProce
         if (mode != previous) RootAccess.clearChrootFailed(app)
         // 选好就立刻验一次：界面上的检测行要马上给出真实结果。
         if (mode != RootMode.OFF) reprobeRoot()
+        emitStatus()
+    }
+
+    /**
+     * Full-device access for the chroot tree: `/data`, `/storage`, `/mnt` and the vendor
+     * partitions get bind-mounted, so the Linux side sees every path the kernel exposes and can
+     * modify them as uid 0. Takes effect on the next start; the engine must be stopped.
+     */
+    @Synchronized fun setFullDevice(enabled: Boolean) {
+        check(process == null && phase !in setOf(Phase.STARTING, Phase.RUNNING, Phase.STOPPING, Phase.INSTALLING) && !resetting) { "stop the engine before changing its filesystem view" }
+        RootAccess.setFullDeviceSaved(app, enabled)
         emitStatus()
     }
 
@@ -886,7 +898,13 @@ class RuntimeController private constructor(private val app: Context) : DshProce
                 timeline.spawned()
                 val direct = directEngine()
                 val tawc = tawcEngine()
-                val chrootPref = chrootEngine(probe = true)
+                // No probe here. `probe = true` runs `su` twice (uid check + chroot binary) and
+                // each one waits on the KernelSU grant dialog: that alone accounted for most of
+                // the 27 s startup. The answer from the last settings visit or the previous
+                // start is still in prefs, and DshProcess re-checks `RootAccess.state(context)`
+                // before it actually selects the launcher, so a stale value costs a fallback,
+                // not a wrong launch.
+                val chrootPref = chrootEngine()
                 p.start(env, if (storage) PhoneStorage.binds() else emptyList(), safe, phone, direct.requested, direct.failed, searchOverlay, authOverlay, speechOverlay,
                     tawcEngine = tawc.saved == true, tawcFailed = tawc.failed,
                     chrootEngine = chrootPref.saved == true, chrootFailed = chrootPref.failed,

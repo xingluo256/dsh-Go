@@ -272,6 +272,14 @@ class RuntimePlugin :
                     result.error("mcp_servers_save_failed", error.message, null)
                 }
             }
+            "setFullDevice" -> {
+                try {
+                    controller.setFullDevice(call.argument<Boolean>("enabled") == true)
+                    result.success(null)
+                } catch (error: IllegalStateException) {
+                    result.error("filesystem_view_unavailable", error.message, null)
+                }
+            }
             "failureLog" -> result.success(controller.failureLog())
             "batteryExempt" -> {
                 val pm = appContext.getSystemService(Context.POWER_SERVICE) as PowerManager

@@ -59,6 +59,8 @@ object ChrootLaunch {
         hostEnvironment: Map<String, String>,
         /** The app's own pid; the launcher ends the tree when this process is gone. */
         appPid: Int = 0,
+        /** Bind /data, /storage, /mnt and the vendor partitions into the tree. */
+        fullDevice: Boolean = false,
     ): Plan {
         val rootPath = rootfs.canonicalPath
         val envAt = prootArgv.indexOf("/usr/bin/env")
@@ -115,6 +117,22 @@ object ChrootLaunch {
                 append("mkdir -p ").append(quote("$rootPath$guest")).append(" 2>/dev/null\n")
                 append("mount -o bind ").append(quote(host)).append(' ').append(quote("$rootPath$guest"))
                 append(" 2>/dev/null\n")
+            }
+            // Full-device access: the tree runs as uid 0, so it can read every path the kernel
+            // exposes. Binding them here is what makes that visible from inside the chroot —
+            // without these, /data is the empty directory inside the rootfs and the agent sees
+            // nothing while believing it has root. /data holds every app's private storage,
+            // /storage and /mnt the SD card and vendor mounts, /vendor and /product the
+            // system partitions. Each is best-effort: a path that does not exist on this
+            // device just skips.
+            if (fullDevice) {
+                for (host in listOf("/data", "/storage", "/mnt", "/vendor", "/product", "/odm", "/metadata")) {
+                    append("if [ -d ").append(quote(host)).append(" ]; then\n")
+                    append("  mkdir -p ").append(quote("$rootPath$host")).append(" 2>/dev/null\n")
+                    append("  mount -o bind ").append(quote(host)).append(' ').append(quote("$rootPath$host"))
+                    append(" 2>/dev/null\n")
+                    append("fi\n")
+                }
             }
             // Run the engine in the background so this script stays alive as its supervisor.
             // Without this the tree outlives the app: the engine kept its port and its mounts,
@@ -206,7 +224,7 @@ object ChrootLaunch {
             append("  esac\n")
             append("done\n")
             append("for g in /dev/shm /sys/fs/selinux /dev/stdout /dev/stderr /dev/stdin /dev/fd "
-                + "/dev/random /dev /proc /sys /system /apex /sdcard /storage; do\n")
+                + "/dev/random /dev /proc /sys /system /apex /sdcard /storage /mnt /vendor /product /odm /metadata /data; do\n")
             append("  umount \"\$R\$g\" 2>/dev/null\n")
             append("done\n")
             append("exit 0\n")
