@@ -55,7 +55,12 @@ jobs:
     env:
       # The Aliyun mirrors are slow from a US-hosted runner and fast from a local
       # one, so the local runner keeps them and a hosted run turns them off.
-      DSH_MAVEN_MIRRORS: ${{ vars.RELEASE_RUNNER && '1' || '0' }}
+      # The Aliyun mirrors are always on. This used to be `vars.RELEASE_RUNNER && '1' || '0'`,
+      # so a hosted runner (no RELEASE_RUNNER variable) turned them off and every artifact went
+      # straight to repo.maven.apache.org — which answers 429 Too Many Requests on a cold cache:
+      #   Could not resolve org.jetbrains.kotlin:kotlin-gradle-plugins-bom:2.2.20
+      #   Received status code 429 from server: Too Many Requests
+      DSH_MAVEN_MIRRORS: '1'
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
