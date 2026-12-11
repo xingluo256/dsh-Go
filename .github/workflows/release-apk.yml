@@ -300,7 +300,13 @@ jobs:
           set -euo pipefail
           f=app/android/gradle.properties
           sed -i 's|^org.gradle.jvmargs=.*|org.gradle.jvmargs=-Xmx6g -XX:MaxMetaspaceSize=1g -XX:ReservedCodeCacheSize=512m -XX:+HeapDumpOnOutOfMemoryError|' "$f"
-          grep '^org.gradle.jvmargs' "$f"
+          # `flutter build apk` has no --stacktrace flag (passing one exits 64 before
+          # Gradle even starts), so ask Gradle directly: it honours this property and
+          # prints the real exception instead of just the Runnable wrapper.
+          grep -q '^org.gradle.logging.stacktrace=' "$f" \
+            && sed -i 's|^org.gradle.logging.stacktrace=.*|org.gradle.logging.stacktrace=all|' "$f" \
+            || echo 'org.gradle.logging.stacktrace=all' >> "$f"
+          grep '^org.gradle' "$f"
           df -h /
 
       - name: Build the signed arm64 APK
@@ -311,7 +317,7 @@ jobs:
           set -euo pipefail
           args=(--build-name "$VERSION_NAME")
           [ -n "$COMPANION_FLAG" ] && args+=("$COMPANION_FLAG")
-          tooling/build-apk.sh "${args[@]}" -- --stacktrace
+          tooling/build-apk.sh "${args[@]}"
 
       - name: Rename to the release asset name
         id: assets
