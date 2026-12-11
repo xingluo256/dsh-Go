@@ -209,11 +209,6 @@ class RuntimeController private constructor(private val app: Context) : DshProce
             "chrootEngineEnabled" to chrootEngine().enabled,
             "chrootEngineAvailable" to chrootAvailable,
             "chrootEngineActive" to (process?.executionMode == "chroot"),
-            // How many uid 0 processes still hold the tree. A number above one means an earlier
-            // run survived (crash, uninstall, killed app); the next start sweeps them first.
-            "chrootHolders" to if (chrootAvailable || RootAccess.chrootSaved(app)) {
-                runCatching { ChrootLaunch.holdCount(app, installer.rootfs) }.getOrDefault(0)
-            } else 0,
             "rootMode" to RootAccess.mode(app).wire,
             "rootTemplate" to RootAccess.template(app),
             "rootAvailable" to (rootSnapshot?.available == true),
@@ -281,16 +276,6 @@ class RuntimeController private constructor(private val app: Context) : DshProce
             RootAccess.clearChrootFailed(app)
             prefs.edit().putBoolean(K_TAWC_ENGINE, false).putBoolean(K_DIRECT_ENGINE, false)
                 .remove(K_TAWC_FAILED).remove(K_DIRECT_FAILED).apply()
-        } else {
-            // Turning it off is exactly when a forgotten tree hurts: its uid 0 processes are
-            // still running, and the next PRoot start would sit on top of them.
-            worker.execute {
-                when (val left = ChrootLaunch.stopLeftovers(app, installer.rootfs)) {
-                    null -> log("[dsh-app] chroot ended but the tree could not be swept (root command unavailable)", "system")
-                    0 -> Unit
-                    else -> log("[dsh-app] chroot ended; closed $left process(es) that still held the tree", "system")
-                }
-            }
         }
         emitStatus()
     }
