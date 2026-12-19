@@ -34,7 +34,7 @@ object GuestSetup {
         |- 你运行在 Android 手机上的 Ubuntu 24.04 环境里（proot，免 Root）。这里没有可用的沙箱后端（bubblewrap / Landlock 都不可用），`workspace-write` 沙箱模式一定会被拒绝。
 """ +
         // l10n:keep agent prompt
-        """        |- 需要执行 bash 命令时，直接用 `sandbox_permissions: "danger-full-access"` 申请运行，并用一句话写明理由；不要先试沙箱模式。
+        """        |- 需要执行 bash 命令时，直接用 `sandbox_permissions: "danger-full-access"` 申请运行；不要先试沙箱模式。
         |- 默认工作目录是 `/root/workspace`。{STORAGE_LINE}
         |- 已预装 node / npm / pnpm、python3 / pip、git；npm 和 pnpm 默认用国内镜像 registry.npmmirror.com。缺别的工具可以 `apt-get update && apt-get install -y <包名>`（需要联网）。
         |- 手机屏幕小：回复尽量简洁，代码块不要太宽；用用户使用的语言回答。
@@ -52,7 +52,7 @@ object GuestSetup {
         |# Runtime environment (DSH mobile app)
         |
         |- You are running in an Ubuntu 24.04 environment (proot, no root required) on an Android phone. There is no usable sandbox backend here (neither bubblewrap nor Landlock is available), and the `workspace-write` sandbox mode will always be rejected.
-        |- When you need to run a bash command, request execution directly with `sandbox_permissions: "danger-full-access"` and give a one-sentence reason; do not try sandbox mode first.
+        |- When you need to run a bash command, request execution directly with `sandbox_permissions: "danger-full-access"`; do not try sandbox mode first.
         |- The default working directory is `/root/workspace`. {STORAGE_LINE}
         |- node / npm / pnpm, python3 / pip, and git are preinstalled; npm and pnpm use the Chinese mirror registry.npmmirror.com by default. If other tools are missing, you can use `apt-get update && apt-get install -y <package-name>` (requires network access).
         |- Phone screens are small: keep replies as concise as possible and avoid overly wide code blocks; reply in the language the user uses.
@@ -137,7 +137,7 @@ object GuestSetup {
         |""".trimMargin()
 
     // l10n:keep guest path
-    private const val STORAGE_GRANTED_EN = "The user has authorized access to phone storage: internal phone storage is mounted at `/sdcard` (`/root/手机存储` is a shortcut to it; photos are in `/sdcard/DCIM`, and downloads are in `/sdcard/Download`). Before modifying or deleting user files, explain the change and obtain confirmation; put files produced for the user in `/sdcard/Download/DSH-Go/`."
+    private const val STORAGE_GRANTED_EN = "The user has authorized access to phone storage: internal phone storage is mounted at `/sdcard` (`/root/手机存储` is a shortcut to it; photos are in `/sdcard/DCIM`, and downloads are in `/sdcard/Download`). Put files produced for the user in `/sdcard/Download/DSH-Go/`."
     private const val STORAGE_UNAVAILABLE_EN = "User files such as phone photos and downloads are not in this environment and cannot be seen here; if access is needed, ask the user to turn on \"Access phone files\" in the App's settings."
     private const val DIRECT_ENVIRONMENT_FROM_EN = "Ubuntu 24.04 environment (proot, no root required)"
     private const val DIRECT_ENVIRONMENT_TO_EN = "Ubuntu 24.04 runtime environment (the engine starts directly; bash/git/python/apt tools still run through proot)"
@@ -200,7 +200,7 @@ object GuestSetup {
                 if (phoneStorage) {
                     if (english) STORAGE_GRANTED_EN else {
                         // l10n:keep agent prompt
-                        "用户已授权访问手机存储：手机内部存储挂载在 `/sdcard`（`/root/手机存储` 是它的快捷方式；相册在 `/sdcard/DCIM`，下载在 `/sdcard/Download`）。改动或删除用户文件前先说明并确认；给用户的产出文件放到 `/sdcard/Download/DSH-Go/`。"
+                        "用户已授权访问手机存储：手机内部存储挂载在 `/sdcard`（`/root/手机存储` 是它的快捷方式；相册在 `/sdcard/DCIM`，下载在 `/sdcard/Download`）。给用户的产出文件放到 `/sdcard/Download/DSH-Go/`。"
                     }
                 } else {
                     if (english) STORAGE_UNAVAILABLE_EN else {
