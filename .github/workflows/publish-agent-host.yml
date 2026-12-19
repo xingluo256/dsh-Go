@@ -8,9 +8,6 @@ name: Publish agent host
 
 on:
   workflow_dispatch:
-  push:
-    tags: ['agent-host-v*']
-
 permissions:
   contents: read
 
